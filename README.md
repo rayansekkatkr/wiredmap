@@ -6,7 +6,7 @@ See how your AI-built Next.js app is actually wired.
 
 wiredmap scans a Next.js project and turns it into an interactive map: what the app is made of, what happens on each route, and what each file does in plain language. Every solid wire on the map points to the file and line of code that proves it. When the scan cannot prove a link, the map says so.
 
-![Application map of a real Next.js project](docs/images/application-map.png)
+![Application map of a real Next.js project](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/application-map.png)
 
 ## The problem
 
@@ -39,7 +39,7 @@ The first view shows the whole app in a few blocks: screens, API routes, app log
 
 Pick a page or API route to see the path the code takes, down to the tables and services it reaches. Steps appear in the order the code reaches them, and each wire carries the line number that proves it.
 
-![A traced API route, with evidence for each link](docs/images/request-flow.png)
+![A traced API route, with evidence for each link](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/request-flow.png)
 
 In this example, the scan proves that `POST /api/contact` validates its input with zod, builds two versions of an email, and sends it through Resend. It also confirms that this path never touches the database, and that nothing in the repository calls the route.
 
@@ -178,7 +178,7 @@ npm run eval -- <path-to-repo> [truth-file.json]
 | Imports compared with TypeScript's `preProcessFile` | 100% recall, 100% precision | 99.6% recall, 100% precision |
 | Proven links whose cited line contains the claimed name | 183 of 183 | 2,913 of 2,913 |
 
-A test suite also covers deliberate traps in [`test/fixtures/trap-app`](test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file.
+A test suite also covers deliberate traps in [`test/fixtures/trap-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file.
 
 Read these numbers as a regression baseline, not a general accuracy claim. They come from two repositories by the same author, the hand-written sample is small, and it was written while the scanner was being built. The last check confirms that a line mentions the claimed name, which is weaker than confirming the whole link.
 
@@ -242,9 +242,9 @@ node dist/cli.js map /path/to/project
 npm run eval -- <path-to-repo> eval/portfolio2.truth.json
 ```
 
-The truth file is pinned to one commit of `portfolio2`, and the check stops if the repository is at another commit. CI fetches that exact commit. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+The truth file is pinned to one commit of `portfolio2`, and the check stops if the repository is at another commit. CI fetches that exact commit. See [`.github/workflows/ci.yml`](https://github.com/rayansekkatkr/wiredmap/blob/main/.github/workflows/ci.yml).
 
-The reasoning behind the main choices is in [`docs/decisions.md`](docs/decisions.md).
+The reasoning behind the main choices is in [`docs/decisions.md`](https://github.com/rayansekkatkr/wiredmap/blob/main/docs/decisions.md).
 
 ## Roadmap
 
@@ -267,4 +267,4 @@ wiredmap focuses on one thing: every link on the map can be traced to a line of 
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/rayansekkatkr/wiredmap/blob/main/LICENSE)
