@@ -1,8 +1,30 @@
 {
-  "name": "wiredmap",
+  "name": "@rayansekkat/wiredmap",
   "version": "0.1.0",
   "description": "See how your AI-built Next.js app is actually wired: a local, evidence-backed architecture map with a file:line reference behind every link.",
   "license": "MIT",
+  "author": "Rayan Sekkat",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rayansekkatkr/wiredmap.git"
+  },
+  "homepage": "https://github.com/rayansekkatkr/wiredmap#readme",
+  "bugs": {
+    "url": "https://github.com/rayansekkatkr/wiredmap/issues"
+  },
+  "keywords": [
+    "nextjs",
+    "architecture",
+    "static-analysis",
+    "code-map",
+    "prisma",
+    "agent-skills",
+    "ts-morph"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "bin": {
     "wiredmap": "dist/cli.js"
@@ -18,7 +40,8 @@
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "eval": "tsx eval/run.ts"
+    "eval": "tsx eval/run.ts",
+    "prepublishOnly": "npm run build"
   },
   "dependencies": {
     "ignore": "^7.0.0",

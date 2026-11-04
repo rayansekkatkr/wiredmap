@@ -1,5 +1,7 @@
 # wiredmap
 
+[![npm](https://img.shields.io/npm/v/@rayansekkat/wiredmap)](https://www.npmjs.com/package/@rayansekkat/wiredmap) [![CI](https://github.com/rayansekkatkr/wiredmap/actions/workflows/ci.yml/badge.svg)](https://github.com/rayansekkatkr/wiredmap/actions/workflows/ci.yml)
+
 See how your AI-built Next.js app is actually wired.
 
 wiredmap scans a Next.js project and turns it into an interactive map: what the app is made of, what happens on each route, and what each file does in plain language. Every solid wire on the map points to the file and line of code that proves it. When the scan cannot prove a link, the map says so.
@@ -58,20 +60,15 @@ These are leads, not verdicts. An outside client or a link built at runtime is i
 
 ## Getting started
 
-> **Status:** v0.1. The package is not on npm yet, so `npx wiredmap` and the skill's commands will only work once it is published. Until then, run it from a clone.
-
 You need Node.js 20 or later. The project you scan does not need its dependencies installed.
 
+Scan a project and build the map, with no AI and no API key:
+
 ```bash
-git clone https://github.com/rayansekkatkr/wiredmap
-cd wiredmap
-npm ci
-npm run build
+cd /path/to/your-project
+npx @rayansekkat/wiredmap map .
 
-# Scan a project and build the map, with no AI and no API key
-node dist/cli.js map /path/to/your-project
-
-# Then open /path/to/your-project/.wiredmap/map.html in a browser
+# Then open .wiredmap/map.html in a browser
 ```
 
 Add `.wiredmap` to your project's `.gitignore`, or pass `--out` to write somewhere else.
@@ -91,9 +88,9 @@ No API key is involved: wiredmap never calls a model itself. Your agent does tha
 
 | Command | What it does |
 |---|---|
-| `wiredmap scan [path]` | Analyses the project and writes `graph.json` and `explain-todo.json`. |
-| `wiredmap render [path]` | Validates `explanations.json` and writes `map.html`. |
-| `wiredmap map [path]` | Runs `scan`, then `render`. |
+| `npx @rayansekkat/wiredmap scan [path]` | Analyses the project and writes `graph.json` and `explain-todo.json`. |
+| `npx @rayansekkat/wiredmap render [path]` | Validates `explanations.json` and writes `map.html`. |
+| `npx @rayansekkat/wiredmap map [path]` | Runs `scan`, then `render`. |
 
 Options:
 
@@ -232,11 +229,16 @@ docs/decisions.md   Why the project is built this way
 
 ## Development
 
+To work on wiredmap itself:
+
 ```bash
+git clone https://github.com/rayansekkatkr/wiredmap
+cd wiredmap
 npm ci
 npm run typecheck   # Strict TypeScript
 npm test            # Test suite
 npm run build       # Builds dist/
+node dist/cli.js map /path/to/project
 npm run eval -- <path-to-repo> eval/portfolio2.truth.json
 ```
 
@@ -246,7 +248,6 @@ The reasoning behind the main choices is in [`docs/decisions.md`](docs/decisions
 
 ## Roadmap
 
-- Publish to npm
 - Compare two commits to see what an agent changed in the architecture
 - Import SARIF from security scanners and show findings on the map
 - Trace Supabase table access

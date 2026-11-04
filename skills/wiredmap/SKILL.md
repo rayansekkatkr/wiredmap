@@ -12,7 +12,7 @@ Create a local, interactive map of the project. The scanner supplies every link 
 1. From the project root, run the scan:
 
    ```bash
-   npx -y wiredmap scan .
+   npx -y @rayansekkat/wiredmap scan .
    ```
 
    This reads the project without running its code, and writes to `.wiredmap/`. If the project is not a Next.js App Router app, say so: the map will have no routes.
@@ -38,7 +38,7 @@ Create a local, interactive map of the project. The scanner supplies every link 
 4. Build the page:
 
    ```bash
-   npx -y wiredmap render .
+   npx -y @rayansekkat/wiredmap render .
    ```
 
    If it reports problems, fix `explanations.json` and run it again.
