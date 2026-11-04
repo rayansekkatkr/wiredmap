@@ -1,0 +1,13 @@
+model Order {
+  id   String @id
+  @@map("orders")
+}
+model AuditLog {
+  id String @id
+}
+model NeverQueried {
+  id String @id
+}
+model SeedOnly {
+  id String @id
+}

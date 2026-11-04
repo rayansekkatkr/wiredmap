@@ -1,0 +1,34 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      PILOT_COMMIT: f4b986fd5913f078d63c094b7b8da2726de00bd7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Generate a map from a clean build
+        run: node dist/cli.js map test/fixtures/trap-app --out /tmp/wiredmap-out
+      - name: Fetch the pilot repository at its pinned commit
+        run: |
+          git init /tmp/pilot
+          git -C /tmp/pilot remote add origin https://github.com/rayansekkatkr/portfolio2
+          git -C /tmp/pilot fetch --depth 1 origin "$PILOT_COMMIT"
+          git -C /tmp/pilot checkout FETCH_HEAD
+      - name: Fail if accuracy regresses
+        run: npm run eval -- /tmp/pilot eval/portfolio2.truth.json

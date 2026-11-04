@@ -1,0 +1,69 @@
+{
+  "repo": "https://github.com/rayansekkatkr/portfolio2",
+  "commit": "f4b986fd5913f078d63c094b7b8da2726de00bd7",
+  "note": "Written by hand from reading the source and from grep, independently of the scanner. Lists every link to data, an outside service, validation, or a proven route in the repository at this commit.",
+  "effects": [
+    { "file": "app/(legacy)/blog/page.tsx", "to": "model:BlogPost", "kind": "reads-model", "detail": "findMany" },
+    { "file": "app/(legacy)/blog/[slug]/page.tsx", "to": "model:BlogPost", "kind": "reads-model", "detail": "findFirst" },
+    { "file": "prisma/seed.ts", "to": "model:BlogPost", "kind": "writes-model", "detail": "deleteMany" },
+    { "file": "prisma/seed.ts", "to": "model:BlogPost", "kind": "writes-model", "detail": "create" },
+    { "file": "prisma/seed.ts", "to": "model:ContactMessage", "kind": "writes-model", "detail": "deleteMany" },
+    { "file": "prisma/seed.ts", "to": "model:ContactMessage", "kind": "writes-model", "detail": "create" },
+    { "file": "app/api/health/route.ts", "to": "database:raw", "kind": "raw-sql", "detail": "$queryRaw" },
+    { "file": "components/ClientProviders.tsx", "to": "service:Vercel Analytics", "kind": "uses-service", "detail": "Analytics" },
+    { "file": "components/ClientProviders.tsx", "to": "service:Vercel Speed Insights", "kind": "uses-service", "detail": "SpeedInsights" },
+    { "file": "lib/email/resend.ts", "to": "service:Resend", "kind": "uses-service", "detail": "Resend" },
+    { "file": "lib/validations/contact.ts", "to": "validation:zod", "kind": "uses-validation", "detail": "z" },
+    { "file": "components/ui/CookieConsent.tsx", "to": "route:/privacy", "kind": "links-to-route", "detail": "/privacy" }
+  ],
+  "flows": {
+    "/blog": {
+      "steps": ["app/(legacy)/blog/page.tsx#BlogPage", "app/(legacy)/blog/page.tsx#getAllPosts", "model:BlogPost"],
+      "models": { "BlogPost": ["findMany"] },
+      "services": []
+    },
+    "/blog/[slug]": {
+      "steps": ["app/(legacy)/blog/[slug]/page.tsx#ArticlePage", "app/(legacy)/blog/[slug]/page.tsx#generateMetadata", "app/(legacy)/blog/[slug]/page.tsx#getArticle", "model:BlogPost"],
+      "models": { "BlogPost": ["findFirst"] },
+      "services": []
+    },
+    "POST /api/contact": {
+      "steps": [
+        "app/api/contact/route.ts#POST",
+        "lib/validations/contact.ts#contactSchema",
+        "validation:zod",
+        "lib/email/contact-template.ts#generateContactEmailHTML",
+        "lib/email/contact-template.ts#generateContactEmailText",
+        "lib/email/resend.ts#sendEmailWithRetry",
+        "lib/email/resend.ts#resend",
+        "lib/email/resend.ts#getResendClient",
+        "service:Resend"
+      ],
+      "models": {},
+      "services": ["Resend"],
+      "databaseFreeConfirmed": true,
+      "provenCallers": 0
+    },
+    "GET /api/health": {
+      "steps": ["app/api/health/route.ts#GET", "database:raw"],
+      "models": {},
+      "services": [],
+      "rawSql": true,
+      "databaseFreeConfirmed": false,
+      "provenCallers": 0
+    }
+  },
+  "facts": {
+    "modelsNotUsedByApp": ["ContactMessage"],
+    "apiRoutesWithoutProvenCaller": ["/api/contact", "/api/health"],
+    "routes": {
+      "/blog": { "kind": "page", "groups": ["legacy"] },
+      "/blog/[slug]": { "kind": "page", "groups": ["legacy"] },
+      "/privacy": { "kind": "page", "groups": ["legacy"] },
+      "/terms": { "kind": "page", "groups": ["legacy"] },
+      "/[locale]": { "kind": "page", "groups": ["main"] },
+      "/api/contact": { "kind": "api", "groups": [] },
+      "/api/health": { "kind": "api", "groups": [] }
+    }
+  }
+}

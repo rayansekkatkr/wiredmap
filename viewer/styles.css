@@ -1,0 +1,287 @@
+/* Layout: a wiring harness drawing. Rail of journeys, drawing board in the middle, spec sheet on the right. */
+:root {
+  --paper: #e9eeeb;
+  --panel: #f7f9f7;
+  --ink: #14232b;
+  --muted: #52626a;
+  --rule: #c6d1cd;
+  --accent: #1f49c4;
+  --wire-interface: #2b5bd7;
+  --wire-api: #b52f75;
+  --wire-logic: #0d7671;
+  --wire-data: #3a7419;
+  --wire-external: #975700;
+  --wire-tooling: #5f6c74;
+  --wire-unclassified: #5f6c74;
+  --unknown: #975700;
+  --grid: #cfd9d5;
+  --font-body: "Barlow", "Segoe UI", system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  --font-code: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #0e191e;
+    --panel: #15232a;
+    --ink: #e4edea;
+    --muted: #9db0b3;
+    --rule: #2c3f46;
+    --accent: #93b1ff;
+    --wire-interface: #7ea2ff;
+    --wire-api: #f283bc;
+    --wire-logic: #4fc9c2;
+    --wire-data: #90cc5e;
+    --wire-external: #e7ab4e;
+    --wire-tooling: #9aa9af;
+    --wire-unclassified: #9aa9af;
+    --unknown: #e7ab4e;
+    --grid: #203037;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #0e191e;
+  --panel: #15232a;
+  --ink: #e4edea;
+  --muted: #9db0b3;
+  --rule: #2c3f46;
+  --accent: #93b1ff;
+  --wire-interface: #7ea2ff;
+  --wire-api: #f283bc;
+  --wire-logic: #4fc9c2;
+  --wire-data: #90cc5e;
+  --wire-external: #e7ab4e;
+  --wire-tooling: #9aa9af;
+  --wire-unclassified: #9aa9af;
+  --unknown: #e7ab4e;
+  --grid: #203037;
+  color-scheme: dark;
+}
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.45;
+}
+* { box-sizing: border-box; }
+button { font: inherit; color: inherit; }
+a { color: var(--accent); }
+code, .code { font-family: var(--font-code); font-size: 0.82em; overflow-wrap: anywhere; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.app {
+  height: 100%;
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr) 360px;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas: "head head head" "rail board sheet";
+  gap: 0 16px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 16px;
+}
+
+.head {
+  grid-area: head;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  padding-block: 12px;
+}
+.head h1 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.01em; }
+.head p { margin: 0; color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+
+.rail { grid-area: rail; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+.rail h2 { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: var(--muted); }
+.rail-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.rail-item {
+  width: 100%;
+  background: none;
+  border: 0;
+  border-radius: 3px;
+  padding: 6px 8px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rail-item:hover { background: var(--panel); }
+.rail-item[aria-current="true"] { background: var(--panel); box-shadow: inset 0 0 0 1px var(--rule); }
+.rail-item .route { font-family: var(--font-code); font-size: 13px; overflow-wrap: anywhere; }
+.rail-item .touches { font-size: 13px; color: var(--muted); }
+.rail details summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--muted); padding-block: 2px; }
+.view-select { display: none; }
+.tag {
+  display: inline-block;
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-left: 6px;
+  font-family: var(--font-body);
+}
+
+.board {
+  grid-area: board;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--paper);
+  overflow: hidden;
+}
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--panel);
+  font-size: 14px;
+}
+.crumbs button { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.crumbs .here { font-weight: 600; overflow-wrap: anywhere; }
+.crumbs .sep { color: var(--muted); }
+.canvas { flex: 1; min-height: 0; }
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--rule);
+  background: var(--panel);
+  font-size: 13px;
+  color: var(--muted);
+}
+.legend svg { vertical-align: middle; margin-right: 6px; }
+
+/* Terminal blocks */
+.block {
+  width: 100%;
+  height: 100%;
+  background: var(--panel);
+  border: 1.5px solid var(--wire);
+  border-radius: 3px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  cursor: pointer;
+  color: var(--ink);
+}
+.block.is-selected { box-shadow: 0 0 0 2px var(--wire); }
+.block.is-ghost { border-style: dashed; background: transparent; }
+.block .title { font-weight: 600; font-size: 14px; line-height: 1.2; overflow-wrap: anywhere; }
+.block .title.is-code { font-family: var(--font-code); font-weight: 400; font-size: 12.5px; }
+.block .sub { font-size: 12.5px; color: var(--muted); line-height: 1.25; overflow-wrap: anywhere; }
+.wire-interface { --wire: var(--wire-interface); }
+.wire-api { --wire: var(--wire-api); }
+.wire-logic { --wire: var(--wire-logic); }
+.wire-data { --wire: var(--wire-data); }
+.wire-external { --wire: var(--wire-external); }
+.wire-tooling { --wire: var(--wire-tooling); }
+.wire-unclassified { --wire: var(--wire-unclassified); }
+
+.react-flow {
+  --xy-background-color: transparent;
+  --xy-edge-label-background-color: var(--panel);
+  --xy-edge-label-color: var(--ink);
+  --xy-controls-button-background-color: var(--panel);
+  --xy-controls-button-background-color-hover: var(--paper);
+  --xy-controls-button-color: var(--ink);
+  --xy-controls-button-color-hover: var(--ink);
+  --xy-controls-button-border-color: var(--rule);
+  --xy-attribution-background-color: transparent;
+}
+.react-flow__node { font-family: var(--font-body); }
+.react-flow__node-block { padding: 0; border: 0; background: none; }
+.react-flow__handle.pin-hidden { opacity: 0; pointer-events: none; }
+.wire-tag {
+  position: absolute;
+  padding: 1px 5px;
+  background: var(--panel);
+  border: 1px solid var(--wire);
+  border-radius: 2px;
+  font-family: var(--font-code);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--ink);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.react-flow__attribution { display: none; }
+
+/* Spec sheet */
+.sheet {
+  grid-area: sheet;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.sheet h2 { margin: 0; font-size: 19px; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; text-wrap: balance; }
+.sheet h2.is-code { font-family: var(--font-code); font-weight: 400; font-size: 15px; }
+.sheet h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+.sheet p { margin: 0; }
+.sheet section { min-width: 0; }
+.sheet .kicker { color: var(--muted); font-size: 14px; margin-top: 2px; }
+.ai {
+  border-left: 2px dashed var(--rule);
+  padding-left: 10px;
+}
+.ai .who { display: block; font-size: 13px; color: var(--muted); margin-bottom: 2px; }
+.empty-note { color: var(--muted); font-size: 14px; }
+.facts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.facts li { min-width: 0; overflow-wrap: anywhere; }
+.facts .note { display: block; color: var(--muted); font-size: 13.5px; }
+.link-button { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-align: left; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.status { display: inline-block; border-radius: 2px; padding: 0 6px; font-size: 13px; font-weight: 600; border: 1px solid currentColor; }
+.status.ok { color: var(--wire-data); }
+.status.warn { color: var(--unknown); }
+.status.none { color: var(--muted); }
+
+@media (max-width: 1180px) {
+  .app {
+    height: auto;
+    min-height: 100%;
+    grid-template-columns: 220px minmax(0, 1fr);
+    grid-template-rows: auto 62vh auto;
+    grid-template-areas: "head head" "rail board" "rail sheet";
+    gap: 12px 16px;
+  }
+  .rail { overflow-y: visible; }
+  .sheet { overflow-y: visible; }
+}
+@media (max-width: 760px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto 60vh auto;
+    grid-template-areas: "head" "rail" "board" "sheet";
+  }
+  .rail > :not(.view-select-wrap) { display: none; }
+  .view-select { display: block; width: 100%; padding: 8px; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: 3px; }
+  .react-flow__controls { display: none; }
+  .view-select-wrap label { display: block; font-size: 14px; color: var(--muted); margin-bottom: 4px; }
+}
+@media (min-width: 761px) {
+  .view-select-wrap { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
