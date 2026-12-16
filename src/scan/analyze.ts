@@ -431,6 +431,9 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     return node !== undefined && (Node.isArrowFunction(node) || Node.isFunctionExpression(node));
   }
 
+  /** Any function, including `function () {}` written as a value, which ts-morph leaves out of its own test. */
+  const isAnyFunction = (node: Node) => Node.isFunctionLikeDeclaration(node) || Node.isFunctionExpression(node);
+
   function addRegion(info: FileInfo, name: string, nodes: Node[], line: number) {
     addSymbol(info, name, line, false);
     regions.push({ info, name, nodes });
@@ -446,6 +449,14 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       if (body && (Node.isMethodDeclaration(property) || Node.isPropertyAssignment(property)) && !Node.isComputedPropertyName(property.getNameNode())) members.set(property.getName(), body);
     }
     if (members.size === 0) return;
+    // Beside functions, `Settings.labels` is kept apart too. Reading it says nothing about the functions.
+    for (const property of value.getProperties()) {
+      if (Node.isShorthandPropertyAssignment(property)) members.set(property.getName(), property.getNameNode());
+      else if (Node.isPropertyAssignment(property) && !Node.isComputedPropertyName(property.getNameNode()) && !members.has(property.getName())) {
+        const initializer = property.getInitializer();
+        if (initializer) members.set(property.getName(), initializer);
+      }
+    }
     info.objects.set(name, members);
     for (const [member, node] of members) addRegion(info, `${name}.${member}`, [node], node.getStartLineNumber());
   }
@@ -1526,6 +1537,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
   /** `name` is what the code imports from the package. `shown` is the word on the cited line, when it differs. */
   function usePackage(pkg: string, from: string, node: Node | Place, file: string, name?: string, shown = name) {
     if (isRegistry(pkg)) addUnknown(file, from, node, "shared-state", REGISTRY_NOTE(pkg));
+    if (/^aws-sdk(\/|$)/.test(pkg) && /DynamoDB/.test(infos.get(file)?.source.getFullText() ?? "")) addUnknown(file, from, node, "dynamic-model-access", "Possibly a database call: this file names DynamoDB");
     const detail = shown === COMMONJS || shown === "default" ? ("line" in node ? node.name : node.getText().match(/^\w+/)?.[0]) : shown;
     const service = serviceFor(pkg, name === COMMONJS ? "default" : name);
     if (service) {
@@ -1734,8 +1746,8 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
         return declared !== undefined && !declared.getBody() && declared.isAbstract();
       }
       if (PLAIN_METHODS.has(name) || LOG_METHODS.has(name) || DATABASE_CALLS.has(name)) return false;
-      const giver = declaration.getFirstAncestor((node) => Node.isFunctionLikeDeclaration(node));
-      if (!giver || callee.getFirstAncestor((node) => Node.isFunctionLikeDeclaration(node)) === giver) return false;
+      const giver = declaration.getFirstAncestor((node) => isAnyFunction(node));
+      if (!giver || callee.getFirstAncestor((node) => isAnyFunction(node)) === giver) return false;
       // In `users.map((user) => ...)`, the value comes from the line itself.
       const place = giver.getParent();
       return !(place && (Node.isCallExpression(place) || Node.isNewExpression(place)));
@@ -1920,19 +1932,19 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
           if (model) addEdge(owner, model.model.id, "writes-model", "proven", access.getNameNode(), file, name);
         }
       }
-      if (classById.size === 0) return;
-      if (Node.isThisExpression(object)) {
-        const self = enclosingClass(object, info);
-        const home = self ? lineage(self.id).find((item) => item.members.has(name)) : undefined;
-        if (home && `${home.id}.${name}` !== owner) addEdge(owner, `${home.id}.${name}`, asKind(access), "proven", access.getNameNode(), file, name);
+      const self = selfOf(object);
+      if (self) {
+        handleSelf(access, self, name, isCall);
         return;
       }
+      if (Node.isPropertyAccessExpression(object) && isCall && handleKept(access, object, name)) return;
+      if (classById.size === 0) return;
       // Top-level names are narrowed where the identifier itself is read.
       const isProperty = Node.isPropertyAccessExpression(object) && Node.isThisExpression(object.getExpression());
       if (!isProperty && !Node.isNewExpression(object) && !(Node.isIdentifier(object) && !resolveValue(info, object))) return;
-      const self = isProperty ? enclosingClass(object, info) : null;
-      const held = self && Node.isPropertyAccessExpression(object) ? lineage(self.id).map((item) => classProperty(item, object.getName())).find((item) => item !== null) : undefined;
-      const token = held?.injected?.argument && self ? (resolveValue(self.info, held.injected.argument) ?? `token:${constString(self.info, held.injected.argument) ?? ""}`) : null;
+      const around = isProperty ? enclosingClass(object, info) : null;
+      const held = around && Node.isPropertyAccessExpression(object) ? lineage(around.id).map((item) => classProperty(item, object.getName())).find((item) => item !== null) : undefined;
+      const token = held?.injected?.argument && around ? (resolveValue(around.info, held.injected.argument) ?? `token:${constString(around.info, held.injected.argument) ?? ""}`) : null;
       const provided = token ? [...(server.providers.get(token) ?? [])] : [];
       const holder = provided.length === 1 ? (classById.get(provided[0] as string) ?? null) : instanceClass(info, object);
       if (holder) {
@@ -1953,9 +1965,85 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       if (held?.type?.kind === "package") usePackage(held.type.pkg, owner, access.getNameNode(), file, held.type.name, name);
       else if (isCall && (held?.type?.kind === "unresolved" || (held?.injected && held.type === null))) {
         // Built-in types such as Map have no declaration here, so only the project's own interfaces are reported.
-        const declared = held.type?.kind === "unresolved" ? isProjectType(self as ClassInfo, held.type.name) : true;
+        const declared = held.type?.kind === "unresolved" ? isProjectType(around as ClassInfo, held.type.name) : true;
         if (declared) addUnknown(file, owner, access, "injected-dependency", `What provides ${held.type?.kind === "unresolved" ? held.type.name : "this dependency"} was not found`);
       }
+    }
+
+    /** `this`, `super`, or a name that only stands for `this`. */
+    function selfOf(object: Node): Node | null {
+      if (Node.isThisExpression(object) || Node.isSuperExpression(object)) return object;
+      const declaration = Node.isIdentifier(object) ? symbolOf(object)?.getDeclarations()?.[0] : undefined;
+      const value = declaration && Node.isVariableDeclaration(declaration) ? unwrapped(declaration.getInitializer()) : undefined;
+      return value && Node.isThisExpression(value) ? value : null;
+    }
+
+    /** The object `this` stands for, when the function around is written inside one: `{ all() { return this.get(); } }`. */
+    function objectAround(self: Node): { literal: import("ts-morph").ObjectLiteralExpression; name: string | undefined } | null {
+      const body = self.getFirstAncestor((node) => isAnyFunction(node) && !Node.isArrowFunction(node));
+      const literal = Node.isMethodDeclaration(body) || Node.isGetAccessorDeclaration(body) || Node.isSetAccessorDeclaration(body) ? body.getParent() : Node.isPropertyAssignment(body?.getParent()) ? body?.getParent()?.getParent() : undefined;
+      if (!literal || !Node.isObjectLiteralExpression(literal)) return null;
+      return { literal, name: [...info.objects].find(([, members]) => [...members.values()].includes(body as Node))?.[0] };
+    }
+
+    /** `this.get()`: a method of the same class or of the same object, or of a parent with `super`. */
+    function handleSelf(access: import("ts-morph").PropertyAccessExpression, self: Node, name: string, isCall: boolean) {
+      const link = (target: string) => {
+        if (target !== owner) addEdge(owner, target, asKind(access), "proven", access.getNameNode(), file, name);
+      };
+      const missing = () => {
+        if (isCall && !PLAIN_METHODS.has(name) && !LOG_METHODS.has(name)) addUnknown(file, owner, access, "injected-dependency", `Where this.${name} is written was not found`);
+      };
+      const object = objectAround(self);
+      if (object) {
+        if (object.name && info.objects.get(object.name)?.has(name)) link(`${file}#${object.name}.${name}`);
+        else if (!object.literal.getProperty(name)) missing();
+        else if (object.name) link(`${file}#${object.name}`);
+        return;
+      }
+      const home = enclosingClass(self, info);
+      if (!home) {
+        missing();
+        return;
+      }
+      const isParent = Node.isSuperExpression(self);
+      const found = lineage(home.id).slice(isParent ? 1 : 0).find((item) => item.members.has(name));
+      if (found) {
+        link(`${found.id}.${name}`);
+        return;
+      }
+      if (!isCall) return;
+      const base = packageBase(home.id);
+      if (base) {
+        usePackage(base.pkg, owner, access.getNameNode(), file, base.name, name);
+        return;
+      }
+      // A class such as Error or HTMLElement comes with the language or the browser.
+      const top = unwrapped(baseOf(lineage(home.id).at(-1) as ClassInfo));
+      if (top && Node.isIdentifier(top) && !symbolOf(top)?.getDeclarations()?.length) return;
+      const kept = lineage(home.id).map((item) => classProperty(item, name)).find((item) => item !== null);
+      // `this.load = wrap(load)` was read with the rest of the constructor.
+      if (!kept?.value) missing();
+    }
+
+    /** `this.store.load()`, where what is kept in `this.store` was given from outside, or is nowhere to be seen. */
+    function handleKept(access: import("ts-morph").PropertyAccessExpression, object: import("ts-morph").PropertyAccessExpression, name: string): boolean {
+      const self = selfOf(unwrapExpression(object.getExpression()));
+      if (!self || PLAIN_METHODS.has(name) || LOG_METHODS.has(name)) return false;
+      const around = objectAround(self);
+      if (around) {
+        if (around.literal.getProperty(object.getName())) return false;
+      } else {
+        const home = enclosingClass(self, info);
+        if (home) {
+          if (lineage(home.id).some((item) => item.members.has(object.getName())) || packageBase(home.id)) return false;
+          const kept = lineage(home.id).map((item) => ({ item, held: classProperty(item, object.getName()) })).find(({ held }) => held !== null);
+          // With a type, what is known of it decides.
+          if (!kept || kept.held?.type || kept.held?.value || kept.held?.injected || !/\.[cm]?jsx?$/.test(kept.item.info.path)) return false;
+        }
+      }
+      addUnknown(file, owner, access, "injected-dependency", `What this.${object.getName()} is depends on the caller, so ${name} was not followed`);
+      return true;
     }
 
     function isProjectType(home: ClassInfo, name: string): boolean {

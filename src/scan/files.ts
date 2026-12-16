@@ -116,7 +116,9 @@ export function discoverFiles(root: string): DiscoveredFiles {
       ignoredCount++;
     }
   }
-  const isTest = (path: string) => /\.(test|spec|stories|cy)\.[cm]?[jt]sx?$|(^|\/)(__tests__|__mocks__|tests?|e2e|cypress)\/|(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$/.test(path);
+  // `app/api/test/route.ts` is a route of a Next.js project, not a test.
+  const beforeRoutes = (path: string) => path.replace(/(^|\/)app\/(.+\/)?(page|layout|route)(\.[jt]sx?)$|(^|\/)pages\/.+\/([^/]+)$/, "$1$5$3$4$6");
+  const isTest = (full: string) => ((path: string) => /\.(test|spec|stories|cy)\.[cm]?[jt]sx?$|(^|\/)(__tests__|__mocks__|tests?|e2e|cypress)\/|(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$/.test(path))(beforeRoutes(full));
   let skippedTests = 0;
   for (const list of [code, python]) {
     if (list.length <= LARGE_PROJECT) continue;

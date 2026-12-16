@@ -110,7 +110,7 @@ These are leads, not verdicts. An outside client or a link built at runtime is i
 | NestJS | Controllers, global prefix, versions | Guards, interceptors, pipes and middleware | Prisma, TypeORM, Mongoose |
 | FastAPI | `@router.get(...)`, `include_router`, `add_api_route` | Middleware and shared dependencies | SQLAlchemy, SQLModel |
 
-Other databases, such as Drizzle, Supabase, MongoDB drivers or asyncpg, appear as a service rather than table by table. One repository can hold a TypeScript front end and a Python back end: a `fetch` in one is linked to the route in the other. Other JavaScript, TypeScript and Python projects still get their files, links and services, without routes to follow.
+Other databases, such as Drizzle, Supabase, Django models, MongoDB drivers or asyncpg, appear as a service rather than table by table. One repository can hold a TypeScript front end and a Python back end: a `fetch` in one is linked to the route in the other. Other JavaScript, TypeScript and Python projects still get their files, links and services, without routes to follow.
 
 ## Accuracy
 
@@ -163,7 +163,7 @@ The documented routes come from API clients, OpenAPI files, Swagger comments, a 
 
 A test suite also covers deliberate traps in [`test/fixtures/trap-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file. A second fixture, [`claims-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/claims-app), holds paths that reach a database in ways that are easy to miss. There is one more for each framework, and [`regressions.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/regressions.test.ts) and [`campaign.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/campaign.test.ts) keep the patterns that a new project once got wrong.
 
-The scanner also ran on 81 other open-source repositories, to look for crashes and for requests wrongly said to reach no database. They have no list of right answers, so they are not part of the results above.
+The scanner also ran on more than 100 other open-source repositories, to look for crashes and for requests wrongly said to reach no database. They have no list of right answers, so they are not part of the results above.
 
 The check on cited lines confirms that a line mentions the claimed name, which is weaker than confirming the whole link.
 
@@ -196,7 +196,7 @@ Explanations and file paths do end up in `map.html`, so read it before sharing i
 - Links built at runtime stay possible or unknown.
 - When two functions answer the same method and address, for example for two API versions, only the first is shown. The map says how many are left out.
 - A value kept on the request, such as `req.db`, is followed when every assignment leads to the same library. Otherwise the path is marked unknown.
-- A 300-file project takes a few seconds to scan, and one with 2,500 files about half a minute. The largest tried so far, with more than 5,000 files, take up to five minutes and make maps of up to 140 MB, which are heavy to open.
+- A 300-file project takes a few seconds to scan, and one with 2,500 files about half a minute. The largest tried so far, with more than 5,000 files, take up to six minutes and make maps of up to 140 MB, which are heavy to open.
 - Above 3,000 files in one language, test files are left out. A project that needs more memory than the computer has is refused, with smaller folders to scan instead.
 - A request that goes through more than 300 functions shows only the shortest way to each table and service.
 

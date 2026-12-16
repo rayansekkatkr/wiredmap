@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { scanProject } from "../src/scan/index";
+import { pythonServiceFor, serviceFor } from "../src/scan/packages";
 import type { Graph } from "../src/types";
 
 /**
@@ -208,6 +209,15 @@ describe("FastAPI routes whose session comes from elsewhere", () => {
     expect(flowOf(graph, "POST /students").touches.services).toEqual(["MongoDB"]);
     expect(flowOf(graph, "POST /echo").touches.services).toEqual([]);
   });
+  it("reads Django models", () => {
+    const graph = scanFiles({
+      "models.py": ["from django.db import models", "class Base(models.Model):", "    class Meta:", "        abstract = True", "class Chat(Base):", "    title = models.CharField()"],
+      "main.py": ["from fastapi import FastAPI", "from models import Chat", "app = FastAPI()", "class Store:", "    @staticmethod", "    async def first():", "        return await Chat.objects.filter(title='x').afirst()", "    @staticmethod", "    async def clear(chat: Chat):", "        await chat.adelete()", "@app.get('/chats')", "async def chats():", "    return await Store.first()", "@app.delete('/chats')", "async def clear(chat: Chat):", "    await Store.clear(chat)", "@app.get('/ping')", "async def ping():", "    return 'pong'"],
+    });
+    expect(flowOf(graph, "GET /chats").touches.services).toEqual(["Django ORM"]);
+    expect(flowOf(graph, "DELETE /chats").touches.services).toEqual(["Django ORM"]);
+    expect(flowOf(graph, "GET /ping").databaseFreeConfirmed).toBe(true);
+  });
   it("claims nothing when the caller decides what is provided", () => {
     const graph = scanFiles({
       "main.py": ["from fastapi import APIRouter, Depends, FastAPI", "def build(get_user):", "    router = APIRouter()", "    @router.get('/me')", "    def me(user = Depends(get_user)):", "        return user", "    return router", "app = FastAPI()", "app.include_router(build(load('users')))"],
@@ -241,5 +251,77 @@ describe("a request that goes through hundreds of functions", () => {
     expect(flow.touches.services).toEqual(["PostgreSQL (pg)"]);
     expect(flow.allSteps).toBeGreaterThan(count);
     expect(flow.steps.length).toBeLessThan(20);
+  });
+});
+
+describe("a method that calls another one of its own", () => {
+  const PG_JS = "const { Pool } = require('pg'); const pool = new Pool(); const app = require('express')();";
+  it("is followed in an object, a class and a parent", () => {
+    const graph = express({
+      "app.js": [
+        PG_JS,
+        "const Settings = { get: async function () { return pool.query('select 1'); }, isOn: async function () { try { return await this.get(); } catch { return null; } }, run, go() { return this.run(); }, name() { return 'x'; }, title() { return this.name(); } };",
+        "function run() { return pool.query('select 2'); }",
+        "class Base { load() { return pool.query('select 3'); } }",
+        "class Child extends Base { load() { return super.load(); } later() { const self = this; return self.load(); } }",
+        "const child = new Child();",
+        "app.get('/object', async (req, res) => res.json(await Settings.isOn()));",
+        "app.get('/shorthand', async (req, res) => res.json(await Settings.go()));",
+        "app.get('/plain', (req, res) => res.json(Settings.title()));",
+        "app.get('/parent', async (req, res) => res.json(await child.load()));",
+        "app.get('/alias', async (req, res) => res.json(await child.later()));",
+      ],
+    });
+    for (const id of ["GET /object", "GET /shorthand", "GET /parent", "GET /alias"]) expect([id, flowOf(graph, id).touches.services]).toEqual([id, ["PostgreSQL (pg)"]]);
+    expect(flowOf(graph, "GET /plain").databaseFreeConfirmed).toBe(true);
+  });
+  it("is noted when it is written nowhere in the project", () => {
+    const graph = express({
+      "app.js": [
+        "const app = require('express')();",
+        "const held = { all() { return this.made(); } };",
+        "class Store { go() { return this.mystery(); } }",
+        "class Given { constructor(repo) { this.repo = repo; } list() { return this.repo.list(); } }",
+        "const schema = make(); schema.methods.keep = function () { return this.store(); };",
+        "const store = new Store(), given = new Given(make());",
+        "app.get('/object', (req, res) => res.json(held.all()));",
+        "app.get('/class', (req, res) => res.json(store.go()));",
+        "app.get('/given', (req, res) => res.json(given.list()));",
+      ],
+    });
+    for (const id of ["GET /object", "GET /class", "GET /given"]) expect([id, flowOf(graph, id).databaseFreeConfirmed]).toEqual([id, false]);
+  });
+  it("is followed in Python, through self and super()", () => {
+    const graph = scanFiles({
+      "main.py": ["import asyncpg", "from fastapi import FastAPI", "app = FastAPI()", "class Base:", "    async def load(self):", "        conn = await asyncpg.connect('x')", "        return await conn.fetch('q')", "class Child(Base):", "    async def load(self):", "        return await super().load()", "    async def me(self):", "        return await self.load()", "    async def go(self):", "        return await self.mystery()", "    def name(self):", "        return 'x'", "child = Child()", "@app.get('/super')", "async def a():", "    return await child.load()", "@app.get('/self')", "async def b():", "    return await child.me()", "@app.get('/lost')", "async def c():", "    return await child.go()", "@app.get('/plain')", "async def d():", "    return child.name()"],
+    });
+    expect(flowOf(graph, "GET /super").touches.services).toEqual(["PostgreSQL"]);
+    expect(flowOf(graph, "GET /self").touches.services).toEqual(["PostgreSQL"]);
+    expect(flowOf(graph, "GET /lost").databaseFreeConfirmed).toBe(false);
+    expect(flowOf(graph, "GET /plain").databaseFreeConfirmed).toBe(true);
+  });
+});
+
+describe("a Next.js project with a folder called test", () => {
+  it("keeps the routes inside it", () => {
+    const graph = scanFiles({ "package.json": '{"dependencies":{"next":"15"}}', "app/api/test/route.ts": "export function GET() { return Response.json(1); }", "app/test/page.tsx": "export default function Page() { return null; }", "test/app/page.tsx": "export default function Page() { return null; }", "app/api/test/route.test.ts": "export function GET() {}" });
+    expect(addresses(graph)).toEqual(["/test", "GET /api/test"]);
+  });
+  it("is named first when the root of the repository was scanned", () => {
+    const graph = scanFiles({ "package.json": '{"workspaces":["apps/*"]}', "apps/web/app/page.tsx": "export default function Page() { return null; }", "apps/old/pages/_app.tsx": "export default function App() { return null; }", "docs/a.vue": "<template></template>" });
+    expect(graph.project.limits[0]).toContain("apps/old, apps/web");
+  });
+});
+
+describe("the list of known databases", () => {
+  it("holds the common libraries", () => {
+    const js = "pg mysql2 mariadb better-sqlite3 libsql mongodb mongoose ioredis @upstash/redis knex kysely typeorm sequelize sequelize-typescript drizzle-orm/node-postgres @mikro-orm/core objection @supabase/supabase-js firebase-admin @google-cloud/firestore @aws-sdk/client-dynamodb cassandra-driver neo4j-driver @neondatabase/serverless @elastic/elasticsearch @pinecone-database/pinecone @clickhouse/client duckdb payload rxdb".split(" ");
+    const python = "asyncpg psycopg psycopg2 psycopg_pool pymysql aiosqlite pymongo motor beanie mongoengine redis tortoise peewee prisma django.db supabase firebase_admin google.cloud.firestore pynamodb cassandra neo4j elasticsearch clickhouse_driver duckdb flask_sqlalchemy piccolo pinecone qdrant_client chromadb".split(" ");
+    expect(js.filter((name) => serviceFor(name)?.category !== "database")).toEqual([]);
+    expect(python.filter((name) => pythonServiceFor(name)?.category !== "database")).toEqual([]);
+  });
+  it("leaves a doubt when one library serves files and tables", () => {
+    const graph = scanFiles({ "main.py": ["import boto3", "from fastapi import FastAPI", "app = FastAPI()", "table = boto3.resource('dynamodb').Table('users')", "@app.get('/users')", "def users():", "    return table.scan()"] });
+    expect(flowOf(graph, "GET /users").databaseFreeConfirmed).toBe(false);
   });
 });

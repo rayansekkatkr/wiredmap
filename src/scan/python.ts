@@ -13,8 +13,10 @@ const STANDARD = new Set("abc argparse array ast asyncio base64 binascii bisect 
 
 const VERBS = new Map([["get", "GET"], ["post", "POST"], ["put", "PUT"], ["patch", "PATCH"], ["delete", "DELETE"], ["head", "HEAD"], ["options", "OPTIONS"], ["trace", "TRACE"], ["websocket", "WS"]]);
 const HTTP_CLIENTS = /^(requests|httpx|aiohttp|urllib3|urllib\.request)(\.|$)/;
+/** One library for storage, queues and a database, told apart by a name in the code. */
+const AWS_PACKAGE = /^(boto3|aioboto3|aiobotocore|botocore)(\.|$)/;
 /** Libraries whose records save and delete themselves. */
-const RECORD_PACKAGE = /^(beanie|odmantic|mongoengine|tortoise|peewee|ormar|redis_om|aredis_om|piccolo|gino)(\.|$)/;
+const RECORD_PACKAGE = /^(beanie|odmantic|mongoengine|tortoise|peewee|ormar|redis_om|aredis_om|piccolo|gino|django\.(db|contrib\.auth))(\.|$)/;
 const SESSION_PACKAGE = /^(sqlalchemy|sqlmodel)(\.|$)/;
 const SESSION_NAMES = /^(Session|AsyncSession|scoped_session|async_scoped_session|sessionmaker|async_sessionmaker|Connection|AsyncConnection)$/;
 /** What FastAPI and Starlette put on an app themselves. Any other attribute is the project's own. */
@@ -67,7 +69,6 @@ interface PythonFile {
 /** What a piece of code can see: its file, and the local names of the functions around it. */
 interface Scope {
   file: PythonFile;
-  self?: ClassNode;
   locals: Map<string, Local>;
   parent?: Scope;
 }
@@ -1415,6 +1416,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
     if (tables.size > 0 && shown !== name && isSession({ kind: "package", pkg, name: name ?? "" })) return;
     if (isRegistry(pkg)) addUnknown(file, owner, node, "shared-state", REGISTRY_NOTE(pkg));
     const service = pythonServiceFor(pkg, name ?? undefined);
+    if (AWS_PACKAGE.test(pkg) && /dynamodb/i.test(file.text)) addUnknown(file, owner, node, "dynamic-model-access", "Possibly a database call: this file names DynamoDB");
     if (service) {
       services.set(service.id, { id: service.id, pkg, label: service.label, category: service.category });
       addEdge(owner, service.id, "uses-service", "proven", file, node, shown ?? word(file, node).match(/^\w+/)?.[0]);
@@ -1549,6 +1551,9 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
           const kept = method ? null : attributeType(item, member, 0);
           if (kept?.kind === "package" && (usage === "calls" || further.length > 0)) usePackage(file, owner, at, kept.pkg, kept.name, names.at(-1));
           else if (kept?.kind === "instance" && further.length > 0) followFurther(kept.id, further, at, usage);
+          // `User.objects.filter(...)`: Django adds the manager to every model.
+          const django = !method && !kept && member === "objects" ? packageBases(item.id).find((parent) => /^django\./.test(parent.pkg)) : undefined;
+          if (django) usePackage(file, owner, at, django.pkg, django.name, further.at(-1) ?? member);
           if (method) addEdge(owner, method.id, usage, "proven", file, at, member);
           else if (!tables.has(item.id)) addEdge(owner, item.id, "references", "proven", file, node, item.name);
           return;
@@ -1571,7 +1576,12 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
       const type: Type | null = hit.kind === "self" ? { kind: "instance", id: hit.owner.id } : typeOfLocal(hit.local, 0);
       if (hit.rest.length === 0) return;
       if (type?.kind === "instance") followFurther(type.id, hit.rest, at, usage);
-      else if (type?.kind === "package" && usage === "calls") usePackage(file, owner, at, type.pkg, type.name, hit.rest.at(-1));
+      if (hit.kind === "self" && usage === "calls" && hit.rest.length === 1) {
+        const name = hit.rest[0] as string;
+        if (!methodOf(hit.owner.id, name) && !attributeType(hit.owner, name, 0)) notFound(hit.owner.id, name, at);
+      }
+      if (type?.kind === "instance") return;
+      if (type?.kind === "package" && usage === "calls") usePackage(file, owner, at, type.pkg, type.name, hit.rest.at(-1));
     }
 
     /** True for `x` in `x.find()`, `x["books"].find()` and `x()`. */
@@ -1579,6 +1589,21 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
       let current = node;
       while (current.parent?.name === "MemberExpression" && current.parent.firstChild?.from === current.from) current = current.parent;
       return current.parent?.name === "CallExpression" && current.parent.firstChild?.from === current.from;
+    }
+
+    /** `self.load()`, when no class of the project above this one has a `load`. */
+    function notFound(classId: string, name: string, node: SyntaxNode) {
+      const bases = packageBases(classId).filter((base) => !/^(abc|typing|typing_extensions|enum|pydantic)(\.|$)/.test(base.pkg));
+      for (const base of bases) usePackage(file, owner, node, base.pkg, base.name, name);
+      // With a parent from a package, the method is most likely there.
+      if (bases.length === 0 && !isPydantic(classId) && !isSettings(classId)) addUnknown(file, owner, node, "injected-dependency", `Where self.${name} is written was not found`);
+    }
+
+    function homeClass(from: Scope): ClassNode | undefined {
+      for (let current: Scope | undefined = from; current; current = current.parent) {
+        for (const local of current.locals.values()) if (local.kind === "parameter" && local.fn?.owner) return local.fn.owner;
+      }
+      return undefined;
     }
 
     /** Walks `self.repository.session.add` one attribute at a time. */
@@ -1638,6 +1663,17 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
       const { base, names } = dotted(callee, file.text);
       const method = callee.name === "MemberExpression" ? word(file, childOf(callee, "PropertyName") ?? callee) : null;
       const hit = base.name === "VariableName" ? resolveNames(scope, names) : null;
+
+      // `super().load()` runs the method of a parent.
+      const parent = callee.name === "MemberExpression" ? unwrap(callee.firstChild as SyntaxNode) : null;
+      if (method && parent?.name === "CallExpression" && word(file, parent.firstChild as SyntaxNode) === "super") {
+        const home = homeClass(scope);
+        const inherited = home ? lineage(home.id).slice(1).map((item) => item.methods.get(method)).find((found) => found !== undefined) : undefined;
+        if (inherited) addEdge(owner, inherited.id, "calls", "proven", file, childOf(callee, "PropertyName") ?? callee, method);
+        else if (home && !/^__\w+__$/.test(method)) notFound(home.id, method, call);
+        if (list) visit(list);
+        return;
+      }
 
       // Settings: `os.getenv("X")`, `os.environ.get("X")`.
       if (hit?.kind === "package" && hit.pkg === "os" && /(^|\.)(getenv|environ\.get)$/.test([hit.name, ...hit.rest].filter(Boolean).join("."))) {

@@ -179,15 +179,17 @@ export function scanProject(rootInput: string): ScanResult {
   const facts = computeFacts(files, analysis.routes, models, edges, appReached);
 
   const limits = [...analysis.limits, ...BASE_LIMITS];
-  if (analysis.routes.length === 0) {
-    const nested = findNestedApps(discovered.code);
-    limits.unshift(`No page or API route was found, so this scan has no entry points.${nested.length > 0 ? ` Scan one of these folders instead: ${nested.join(", ")}.` : ""}`);
-  }
   if (discovered.skippedTests > 0) limits.unshift(`${discovered.skippedTests} test file(s) were left out, because the project is large. A file that only they use is reported as unreferenced.`);
   if (discovered.unreadInterfaces > 0) limits.unshift(`${discovered.unreadInterfaces} .vue, .svelte or .astro file(s) are not read. JavaScript files that only they use are not reported as unreferenced.`);
   const nestedApps = appDir || pagesDir || analysis.routes.length === 0 ? [] : findNestedApps(discovered.code);
   if (nestedApps.length > 0) limits.unshift(`The pages of the Next.js app in ${nestedApps.join(", ")} are not read from here. Scan that folder on its own to see them.`);
   if (analysis.unsupportedRouteFiles.length > 0) limits.unshift(`${analysis.unsupportedRouteFiles.length} parallel or intercepting route file(s) are not analysed.`);
+
+  // Last, so that it comes first: without routes, nothing else on the map matters as much.
+  if (analysis.routes.length === 0) {
+    const nested = findNestedApps(discovered.code);
+    limits.unshift(`No page or API route was found, so this scan has no entry points.${nested.length > 0 ? ` Scan one of these folders instead: ${nested.join(", ")}.` : ""}`);
+  }
 
   const { commit, repoUrl, changedFiles } = gitInfo(root);
   return {
