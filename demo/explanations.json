@@ -1,0 +1,352 @@
+{
+  "schemaVersion": 1,
+  "language": "en",
+  "generatedBy": "Claude Opus 5.5",
+  "overview": "A developer's portfolio site, with a home page in English and Korean and an older blog in French. The home page is built from text kept in the code, while blog articles come from a database. The site can also receive contact messages and send them on by email.",
+  "files": {
+    "app/(legacy)/blog/[slug]/not-found.tsx": {
+      "hash": "9e93b2633c1e47e4",
+      "summary": "The message shown when a blog article does not exist or is no longer available. It offers links back to the articles and to the home page."
+    },
+    "app/(legacy)/blog/[slug]/page.tsx": {
+      "hash": "e18386295baaafa8",
+      "summary": "The page for one blog article. It finds the published article that matches the address in the database, shows it in French, and gives search engines and social networks a title, description and image."
+    },
+    "app/(legacy)/blog/page.tsx": {
+      "hash": "0ca6104302f57c7e",
+      "summary": "The blog's front page. It loads every published article from the database, newest first, and passes them to the searchable list along with any search already in the address. If the database fails, it shows an empty list instead of an error."
+    },
+    "app/(legacy)/layout.tsx": {
+      "hash": "6cd0507e075266ad",
+      "summary": "The frame around the blog and the legal pages: fonts, default title and description for search engines, and the visitor's saved light or dark theme, applied before anything is drawn."
+    },
+    "app/(legacy)/privacy/page.tsx": {
+      "hash": "6b735274dec46914",
+      "summary": "The privacy policy, written in French. It covers what data is collected, cookies, how long data is kept and visitors' rights under European law."
+    },
+    "app/(legacy)/terms/page.tsx": {
+      "hash": "3afdc4a744b594d3",
+      "summary": "The terms of use, written in French. They cover use of the site, intellectual property, liability and applicable law."
+    },
+    "app/(main)/[locale]/layout.tsx": {
+      "hash": "06946a735750a48d",
+      "summary": "The frame around the English and Korean home pages. It sets the fonts, the theme, and the title and description for search engines in each language, and refuses any other language."
+    },
+    "app/(main)/[locale]/opengraph-image.tsx": {
+      "hash": "e2807466a32a0949",
+      "summary": "Draws the preview card shown when the home page is shared. English and Korean share one card, because the default drawing font has no Korean characters."
+    },
+    "app/(main)/[locale]/page.tsx": {
+      "hash": "0c30aed7da05a032",
+      "summary": "The home page. It picks the English or Korean text, then stacks the sections in order: introduction, key figures, projects, experience, skills, education and contact."
+    },
+    "app/api/contact/route.ts": {
+      "hash": "c726c5445796b78c",
+      "summary": "Receives a contact message. It limits each visitor to five messages an hour, checks and cleans the text, then sends it by email. It does not save the message. Visits to this address that are not a submission are refused."
+    },
+    "app/api/health/route.ts": {
+      "hash": "5341db574eac00e1",
+      "summary": "A quick check for monitoring tools. It asks the database for a trivial answer and reports whether the connection works."
+    },
+    "app/apple-icon.tsx": {
+      "hash": "b720da089dd300ec",
+      "summary": "Draws the icon used when someone adds the site to an Apple device's home screen: the initials RS on a blue and purple gradient."
+    },
+    "app/icon.tsx": {
+      "hash": "65a0bfaa2641b5e5",
+      "summary": "Draws the small icon shown in the browser tab: the initials RS on a blue and purple gradient."
+    },
+    "app/opengraph-image.tsx": {
+      "hash": "37c2bde77d27ecd8",
+      "summary": "Draws the site's general preview card for shared links, with a name, a role and three headline figures."
+    },
+    "app/robots.ts": {
+      "hash": "0756a36697b10700",
+      "summary": "Tells search engines they may read the whole site, and where to find the list of pages."
+    },
+    "app/sitemap.ts": {
+      "hash": "d5a6ad4da59f4346",
+      "summary": "Lists pages for search engines: both home pages, the blog's front page and the two legal pages. Individual articles are not listed."
+    },
+    "components/blog/BlogCard.tsx": {
+      "hash": "47338cb6dd441ab7",
+      "summary": "One article's card in the blog list: picture, category, title, summary, date, reading time and up to three tags. It opens the article."
+    },
+    "components/blog/BlogFilters.tsx": {
+      "hash": "9fef169f083839dd",
+      "summary": "The blog's search box and tag buttons. Each change is written into the page address, so a filtered list can be shared or bookmarked."
+    },
+    "components/blog/BlogList.tsx": {
+      "hash": "ab9871a72fbfe712",
+      "summary": "Lays the article cards out in a grid, or says that no article is available."
+    },
+    "components/blog/BlogPageClient.tsx": {
+      "hash": "02f8a9b35ef42337",
+      "summary": "The working part of the blog page. It gathers the tags in use, keeps only the articles that match the search and chosen tags, and shows how many were found."
+    },
+    "components/blog/BlogPost.tsx": {
+      "hash": "5f24cab9ddd130a4",
+      "summary": "Shows a full article: title, author, date and reading time, then the text with its images, tables, links and code samples, and the tags at the end."
+    },
+    "components/blog/CodeBlock.tsx": {
+      "hash": "0380ec02a4d849c4",
+      "summary": "Shows a code sample inside an article, with a button to copy it."
+    },
+    "components/blog/ReadingProgress.tsx": {
+      "hash": "66958a2c5a3bc034",
+      "summary": "The bar at the top of an article that fills as the reader scrolls."
+    },
+    "components/ClientProviders.tsx": {
+      "hash": "e1fde9a3a6b20eb5",
+      "summary": "Adds the shared features around the blog and legal pages: theme, language, animated background and cookie banner. Visitor statistics load only if the visitor has agreed to them."
+    },
+    "components/home/CapabilitiesEducation.tsx": {
+      "hash": "c070b4a0197ba4aa",
+      "summary": "Two home page sections: technical skills ranked by level, then schools and spoken languages."
+    },
+    "components/home/CopyEmailButton.tsx": {
+      "hash": "9179a52f53274ce4",
+      "summary": "A button that copies the contact address and briefly confirms it. If the browser blocks copying, the normal email link beside it still works."
+    },
+    "components/home/ExperienceTimeline.tsx": {
+      "hash": "919fd9761601fdf3",
+      "summary": "The work history on the home page, one entry per job with its dates, role, achievements and tools."
+    },
+    "components/home/Hero.tsx": {
+      "hash": "62cbcf664a166457",
+      "summary": "The top of the home page: availability, name, photo and a short fact sheet."
+    },
+    "components/home/HeroTracks.tsx": {
+      "hash": "c1d8a61239bad602",
+      "summary": "The switch between the Backend and DevOps profiles. It changes the pitch and which CV the download button gives."
+    },
+    "components/home/LocaleSwitcher.tsx": {
+      "hash": "574d1826cf2b6a02",
+      "summary": "The English and Korean switch. It keeps the visitor at the same section when the language changes."
+    },
+    "components/home/Pipeline.tsx": {
+      "hash": "e3c5e83b14e77d80",
+      "summary": "Draws how a product works as a row of numbered steps, with a small light travelling along the line."
+    },
+    "components/home/ProofStrip.tsx": {
+      "hash": "187e7831aadea89d",
+      "summary": "The band of key figures on the home page, each with a label and its source."
+    },
+    "components/home/RecruiterCTA.tsx": {
+      "hash": "44c0a33f2f8bbe55",
+      "summary": "The contact section of the home page: an email address to click or copy, profile links, and both CVs to download. It has no form."
+    },
+    "components/home/Section.tsx": {
+      "hash": "b2edf6dd3332c29d",
+      "summary": "The shared heading style and page width that keep the home page sections consistent."
+    },
+    "components/home/SelectedWork.tsx": {
+      "hash": "f697d58fb28da912",
+      "summary": "The projects section. Each project gets its details, the problem it solves, what was built, a step-by-step drawing and, when there is one, a screenshot."
+    },
+    "components/home/SeoulClock.tsx": {
+      "hash": "7c8f52175da23cac",
+      "summary": "Shows the current time in Seoul in the page header."
+    },
+    "components/home/SiteFooter.tsx": {
+      "hash": "130735ad6b697445",
+      "summary": "The bottom of the home page: copyright, a link to the studio's website and a link back to the top."
+    },
+    "components/home/SiteHeader.tsx": {
+      "hash": "892bfd0f9dc22a54",
+      "summary": "The bar at the top of the home page: section links, Seoul time, language and theme switches, and a menu for phones."
+    },
+    "components/layout/BlogHeader.tsx": {
+      "hash": "d376326f45d24af8",
+      "summary": "The bar at the top of the blog pages: a back link, links to the home page and a language switch."
+    },
+    "components/ui/CookieConsent.tsx": {
+      "hash": "2d38ca79d112a014",
+      "summary": "The cookie banner, written in French. Visitors can accept, refuse or choose, and the answer is remembered in their browser."
+    },
+    "components/ui/GlobalBackground.tsx": {
+      "hash": "ab3624e25a8fc48f",
+      "summary": "Draws the slowly moving coloured shapes behind the page. It does less work on phones and stays still for people who prefer reduced motion."
+    },
+    "components/ui/LanguageSwitcher.tsx": {
+      "hash": "8dfc420fc5641ce9",
+      "summary": "A menu to choose between English, French and Korean."
+    },
+    "components/ui/magic/GrainOverlay.tsx": {
+      "hash": "d819da2c544f5d92",
+      "summary": "Adds a faint film grain over the page, purely for looks."
+    },
+    "components/ui/ProgressBar.tsx": {
+      "hash": "885314211db7f04c",
+      "summary": "Shows a short loading bar at the top when the visitor jumps to another section of a page."
+    },
+    "components/ui/ScrollProgress.tsx": {
+      "hash": "50e692fab722c679",
+      "summary": "A thin line on the left edge that shows how far down the page the visitor is."
+    },
+    "components/ui/ScrollToTop.tsx": {
+      "hash": "ef66967834cdab4a",
+      "summary": "A round button that appears after some scrolling and takes the visitor back to the top."
+    },
+    "components/ui/ThemeToggle.tsx": {
+      "hash": "ab087c15be469072",
+      "summary": "The button that switches between light and dark, and announces the change to screen readers."
+    },
+    "lib/content/home.ts": {
+      "hash": "2a33d493c8adeeed",
+      "summary": "All the text of the home page, in English and Korean: introduction, figures, projects, jobs, skills and contact. Changing the wording of the home page starts here."
+    },
+    "lib/email/contact-template.ts": {
+      "hash": "44fa78d3138b069a",
+      "summary": "Writes the email sent for a contact message, in a designed version and a plain text version. The designed version makes the visitor's text safe to display."
+    },
+    "lib/email/resend.ts": {
+      "hash": "0d2700a079b78c8c",
+      "summary": "Sends emails through the Resend service. If a send fails, it tries up to three times, waiting a little longer each time."
+    },
+    "lib/i18n/LanguageContext.tsx": {
+      "hash": "971994b216bf777f",
+      "summary": "Picks French, English or Korean from the visitor's last choice or browser, remembers changes, and supplies the translated text."
+    },
+    "lib/i18n/useLanguage.ts": {
+      "hash": "c8c30748c64b3315",
+      "summary": "Shortcuts that let any part of the page read the current language and its translations."
+    },
+    "lib/prisma.ts": {
+      "hash": "94c8fc94d2469488",
+      "summary": "Opens the connection to the database, and reuses it while developing instead of opening a new one each time."
+    },
+    "lib/site.ts": {
+      "hash": "66441303889dcb4c",
+      "summary": "The site's basic facts in one place: its address, profile and project links, the two CV files and the available languages."
+    },
+    "lib/theme/ThemeContext.tsx": {
+      "hash": "371cff6fa3ad31ab",
+      "summary": "Keeps track of light, dark or automatic theme, remembers the choice, and follows the device when set to automatic."
+    },
+    "lib/theme/useTheme.ts": {
+      "hash": "e283b91be3fd5ae9",
+      "summary": "A shortcut that lets any part of the page read or change the theme."
+    },
+    "lib/utils.ts": {
+      "hash": "4acbc7165a8d5473",
+      "summary": "A small helper that combines visual styles and removes conflicting ones."
+    },
+    "lib/validations/contact.ts": {
+      "hash": "84c4f877fac784ae",
+      "summary": "The rules for a valid contact message: a name, a real email format, and a message between 10 and 5,000 characters."
+    },
+    "prisma/schema.prisma": {
+      "hash": "a33007513a0003e4",
+      "summary": "Describes the two database tables: blog articles, stored in three languages, and contact messages."
+    },
+    "prisma/seed.ts": {
+      "hash": "3189ae6e5ea3d14e",
+      "summary": "Fills the database with sample content: three articles and one example message. It first deletes every existing article and message, so it should not be run on real data."
+    },
+    "scripts/smoke.mjs": {
+      "hash": "b44133ac3c08b887",
+      "summary": "An automatic check of a running copy of the site: redirects, both languages, CV files, the blog, the legal pages and the health check."
+    },
+    "scripts/translate.js": {
+      "hash": "61429aaa81582523",
+      "summary": "Translates the French interface text into English and Korean with the DeepL service, while protecting technical names."
+    }
+  },
+  "modules": {
+    "module:app-shell": {
+      "hash": "b6e0220e2dac8323",
+      "summary": "The home page in English and Korean, the two page frames used across the site, and what search engines and social networks read: icons, preview cards and the list of pages."
+    },
+    "module:blog": {
+      "hash": "ba4d28ca116b9c45",
+      "summary": "The blog: a searchable list of articles, the article page, and the pieces they are made of. Articles come from the database and are shown in French."
+    },
+    "module:contact": {
+      "hash": "3901470b89e18785",
+      "summary": "The service that receives contact messages, and the rules a message must follow. In this version, the scan finds nothing on the site that calls it."
+    },
+    "module:content": {
+      "hash": "0671bbbd0c9732d6",
+      "summary": "The words of the home page, in both languages."
+    },
+    "module:database": {
+      "hash": "893e5e8f1ee98b90",
+      "summary": "The database connection and the description of its two tables. The blog reads articles from here."
+    },
+    "module:email": {
+      "hash": "c95e573a2e5bd8e6",
+      "summary": "Writing and sending the email that delivers a contact message."
+    },
+    "module:health": {
+      "hash": "e6e7787cf4a2c6c0",
+      "summary": "A single address that tells monitoring tools whether the site can reach its database."
+    },
+    "module:home": {
+      "hash": "55e2b6caa9eb966b",
+      "summary": "The sections of the home page, from the introduction to the contact details, plus its header and footer."
+    },
+    "module:i18n": {
+      "hash": "d22c14381301a677",
+      "summary": "Language choice and translated text for the blog and legal pages. The home page uses its own text instead."
+    },
+    "module:layout": {
+      "hash": "ce64ee8d5f2e269b",
+      "summary": "The header used on the blog pages."
+    },
+    "module:privacy": {
+      "hash": "8e6eb0b12ed4593a",
+      "summary": "The privacy policy page."
+    },
+    "module:config": {
+      "hash": "496648cd4d04a12b",
+      "summary": "Settings for the tools that build the site. They also redirect old addresses, send visitors to the English home page by default, and add browser security rules."
+    },
+    "module:tooling": {
+      "hash": "d283cd00e8c5ebb1",
+      "summary": "Commands a developer runs by hand: fill the database with sample content, translate text and check that the site works. Visitors never reach them."
+    },
+    "module:shared-lib": {
+      "hash": "01109c4d3820200c",
+      "summary": "Basic facts about the site, such as links and languages, and a small styling helper."
+    },
+    "module:terms": {
+      "hash": "d31f0b30d6165cc5",
+      "summary": "The terms of use page."
+    },
+    "module:theme": {
+      "hash": "eb2a1f0a472e8888",
+      "summary": "The light and dark theme, and remembering which one the visitor chose."
+    },
+    "module:ui": {
+      "hash": "549fc74fed17d8db",
+      "summary": "Small interface pieces: cookie banner, theme and language switches, scroll helpers and background effects."
+    },
+    "module:unclassified": {
+      "hash": "59047887409c203f",
+      "summary": "One file that adds shared features around the blog and legal pages. No grouping rule matched its location."
+    }
+  },
+  "flows": {
+    "/blog": {
+      "hash": "e6d8bb0889ec1df6",
+      "summary": "When someone opens the blog, the page reads the published articles from the database, newest first, and shows them as a list that can be searched and filtered."
+    },
+    "/blog/[slug]": {
+      "hash": "8d63144afb96fef0",
+      "summary": "When someone opens an article, the page looks up the published article whose French address matches. It does this once for the title and description and once for the content. If nothing matches, the visitor sees a not found message."
+    },
+    "GET /api/health": {
+      "hash": "e6e7787cf4a2c6c0",
+      "summary": "When a monitoring tool calls this address, the app sends a minimal question to the database. It answers healthy if the database replies, and unhealthy if not."
+    },
+    "POST /api/contact": {
+      "hash": "d7c5b3850f9b6392",
+      "summary": "When a message arrives, the app first checks that the visitor has not sent too many. It then validates the fields, cleans the text, prepares a designed and a plain version of the email, and sends it through Resend, trying again if that fails. The message is not saved in the database."
+    },
+    "/[locale]": {
+      "hash": "17841ba98942c92a",
+      "summary": "When someone opens the home page, the app checks that the language is English or Korean, then builds the page from text kept in the code. No known database library is involved, so the page does not depend on the database."
+    }
+  }
+}
