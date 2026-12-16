@@ -1,13 +1,14 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
-import { Node, Project, SyntaxKind, ts, type ClassDeclaration, type ExportDeclaration, type Identifier, type ImportDeclaration, type SourceFile, type Symbol as MorphSymbol } from "ts-morph";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
+import type { LocalPackage } from "./files.js";
+import { Node, Project, SyntaxKind, ts, type BindingElement, type ClassDeclaration, type ExportDeclaration, type Identifier, type ImportDeclaration, type SourceFile, type Symbol as MorphSymbol } from "ts-morph";
 import type { Edge, EdgeKind, EdgeState, ModelNode, RouteNode, ServiceNode, SymbolNode, UnknownNote, UnknownReason } from "../types.js";
 import { serviceFor, validationFor } from "./packages.js";
 import { buildPagesRoutes, buildRoutes, compareSpecificity, HTTP_METHODS, routeMatcher, samplePath } from "./next.js";
 import { modelFromClass, ormOperation, type OrmFlavour } from "./orm.js";
 import { delegateName, isInside, operationKind } from "./prismaSchema.js";
 import { discoverServerRoutes } from "./server.js";
-import { DATABASE_NAME, SHARED_STATE } from "./shared.js";
+import { DATABASE_HANDLE, DATABASE_NAME, isRegistry, REGISTRY_NOTE, SHARED_STATE } from "./shared.js";
 import { MODULE_SYMBOL } from "./trace.js";
 
 const ASSET_SPECIFIER = /\.(css|scss|sass|less|json|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|pdf|txt|md|mdx)(\?.*)?$/i;
@@ -16,10 +17,27 @@ const RAW_SQL = new Set(["$queryRaw", "$queryRawUnsafe", "$executeRaw", "$execut
 
 /** What a request object has of its own, in Express, Nest, Next.js and the web standard. Anything else was put there by the project. */
 const REQUEST_MEMBERS = new Set("accepts acceptsCharsets acceptsEncodings acceptsLanguages aborted ajax app arrayBuffer auth baseUrl blob body bodyUsed cache clone complete connection context cookies credentials csrfToken destination destroy duplex ext flash file files formData fresh geo get getHeader header headers headersDistinct host hostname httpVersion httpVersionMajor httpVersionMinor id integrity ip ips is isAuthenticated isUnauthenticated json keepalive log logger login logIn logout logOut method mode next nextUrl on once originalUrl page param params path pipe preview previewData protocol query range raw rawBody rawHeaders redirect referrer referrerPolicy res route secret secure session sessionID setTimeout signal signedCookies socket stale statusCode statusMessage subdomains t text trailers ua unpipe url xhr i18n".split(" "));
+/** What the global object has of its own. Anything else was put there by the project. */
+const GLOBAL_MEMBERS = new Set("AbortController Array Blob Boolean Buffer Date Error Event File FormData Headers Intl JSON Map Math Number Object Promise Proxy ReadableStream Reflect RegExp Request Response Set String Symbol TextDecoder TextEncoder URL URLSearchParams WeakMap WebSocket addEventListener atob btoa clearInterval clearTimeout console crypto document fetch gc history localStorage location matchMedia navigator performance process queueMicrotask requestAnimationFrame screen sessionStorage setImmediate setInterval setTimeout structuredClone window".split(" "));
+/** Libraries whose `query` or `execute` is something else. */
+const NOT_DATABASES = /^(react|next|@tanstack\/|@apollo\/|graphql|urql|swr|lodash|node:|child_process|fs|path|express|@nestjs\/(common|core|swagger|config)|class-|zod|axios)/;
+/** A query written out as text. */
+const SQL_TEXT = /^\s*(select\s[\s\S]+\sfrom\s|insert\s+into\s|update\s+[\w"`.]+\s+set\s|delete\s+from\s|create\s+table\s)/i;
+/** Settings of a connection, in `{ db: { url: "..." } }`. */
+const CONNECTION_FIELD = /^(db|database|databaseUrl|dbUrl|connectionString|connectionUrl|datasource|dataSource|mongoUrl|mongodbUri|redisUrl)$/;
+/** The same for a response. */
+const RESPONSE_MEMBERS = new Set("app append attachment body clearCookie cookie cookies contentType data download end finished flushHeaders format get getHeader getHeaders hasHeader header headers headersSent json jsonp links locals location log ok on once raw redirect removeHeader render req send sendFile sendStatus set setHeader socket status statusCode statusMessage statusText text type url vary write writeHead writable writableEnded".split(" "));
+/** Methods of text, lists and dates, which say nothing about what holds them. */
+const PLAIN_METHODS = new Set("toString toLowerCase toUpperCase trim split slice substring replace replaceAll includes startsWith endsWith indexOf match test map filter find some every forEach reduce join concat push pop shift unshift sort reverse keys values entries has toISOString getTime toFixed padStart charAt flat flatMap at".split(" "));
+/** Writing to a log, whatever the logger. */
+const LOG_METHODS = new Set("log info warn error debug trace fatal".split(" "));
 /** Method names that hardly anything but a database has. */
 const DATABASE_CALLS = new Set("findOne findMany findFirst findUnique findById findByPk findAndCountAll insertOne insertMany updateOne updateMany replaceOne deleteOne deleteMany findOneAndUpdate findOneAndDelete findOneAndReplace countDocuments bulkWrite aggregate executeQuery executeSql query queryRow execute".split(" "));
 
 export type ImportTarget = { type: "file"; file: string } | { type: "package"; pkg: string } | { type: "asset" } | { type: "unresolved"; specifier: string };
+
+/** Links that lead from one piece of code to another. */
+const FOLLOWED: ReadonlySet<EdgeKind> = new Set(["calls", "renders", "references", "instantiates", "dynamic-import", "side-effect-import", "reexports"]);
 
 /** What `require("./x")` gives: either the whole of `module.exports` or an object of exports. */
 const COMMONJS = "module.exports";
@@ -89,6 +107,29 @@ export interface AnalysisResult {
   limits: string[];
 }
 
+/** Aliases kept in `package.json`: `_moduleAliases` of the module-alias package, and Node's own `imports`. */
+function packageAliases(folder: string): Record<string, string[]> | null {
+  const file = join(folder, "package.json");
+  if (!existsSync(file)) return null;
+  try {
+    const manifest = JSON.parse(readFileSync(file, "utf8")) as { _moduleAliases?: Record<string, unknown>; imports?: Record<string, unknown> };
+    const found: Record<string, string[]> = {};
+    const add = (name: string, target: string) => (found[name] = [join(folder, target)]);
+    for (const [name, target] of Object.entries(manifest._moduleAliases ?? {})) {
+      if (typeof target !== "string") continue;
+      add(name, target);
+      add(`${name}/*`, `${target}/*`);
+    }
+    for (const [name, target] of Object.entries(manifest.imports ?? {})) {
+      const path = typeof target === "string" ? target : target && typeof target === "object" ? Object.values(target).find((item) => typeof item === "string" && item.startsWith(".")) : undefined;
+      if (typeof path === "string" && path.startsWith(".")) add(name, path);
+    }
+    return Object.keys(found).length > 0 ? found : null;
+  } catch {
+    return null;
+  }
+}
+
 function readProjectCompilerOptions(root: string, folder = root): ts.CompilerOptions {
   const base: ts.CompilerOptions = {
     allowJs: true,
@@ -104,17 +145,23 @@ function readProjectCompilerOptions(root: string, folder = root): ts.CompilerOpt
     types: [],
     skipLibCheck: true,
   };
-  const configPath = [join(folder, "tsconfig.json"), join(folder, "jsconfig.json")].find((path) => existsSync(path));
-  if (!configPath) return base;
+  const aliases = packageAliases(folder);
+  const own = (options: ts.CompilerOptions): ts.CompilerOptions => (aliases ? { ...options, baseUrl: options.baseUrl ?? folder, paths: { ...aliases, ...options.paths } } : options);
+  const configPath = [join(folder, "tsconfig.json"), join(folder, "jsconfig.json"), join(folder, "tsconfig.base.json")].find((path) => existsSync(path));
+  if (!configPath) return own(base);
   const parsed = ts.readConfigFile(configPath, ts.sys.readFile);
-  if (parsed.error) return base;
+  if (parsed.error) return own(base);
   // Only path mapping is taken from the project: `include` globs and plugins are ignored.
   const content = ts.parseJsonConfigFileContent({ compilerOptions: parsed.config.compilerOptions ?? {}, extends: parsed.config.extends, files: [] }, ts.sys, folder, undefined, configPath);
-  return { ...base, paths: content.options.paths, baseUrl: content.options.baseUrl ?? (content.options.paths ? folder : undefined) };
+  // Paths inherited from `tsconfig.base.json` start from that file's folder, not from this one.
+  const inherited = content.options.pathsBasePath as string | undefined;
+  return own({ ...base, configFolder: folder, paths: content.options.paths, baseUrl: content.options.baseUrl ?? (content.options.paths ? (inherited ?? folder) : undefined) });
 }
 
 function matchesPathAlias(specifier: string, options: ts.CompilerOptions): boolean {
   return Object.keys(options.paths ?? {}).some((pattern) => {
+    // `"*"` matches every package too, so it only helps when a file is really there.
+    if (pattern === "*") return false;
     const star = pattern.indexOf("*");
     return star === -1 ? pattern === specifier : specifier.startsWith(pattern.slice(0, star)) && specifier.endsWith(pattern.slice(star + 1));
   });
@@ -129,12 +176,18 @@ export interface ProjectContext {
   generatedClients: string[];
   /** Dependencies whose code is in the same monorepo, outside the scanned folder. */
   workspacePackages: Set<string>;
+  /** Every package a `package.json` of the project names. */
+  dependencies: Set<string>;
+  /** Packages of the same monorepo inside the scanned folder, with what each gives for a subpath. */
+  localPackages: Map<string, LocalPackage>;
 }
 
 /** Where an internal specifier points before checking that anything exists there. */
 function candidatePaths(specifier: string, fromFile: string, root: string, options: ts.CompilerOptions): string[] {
   const toRelative = (path: string) => relative(root, path).split(sep).join("/");
   if (specifier.startsWith(".")) return [toRelative(resolve(root, dirname(fromFile), specifier))];
+  // `import { getTeam } from "models/team"`, from the folder `baseUrl` names.
+  const fromBase = [options.baseUrl ?? root, ...(options.configFolder ? [options.configFolder as string] : [])].map((base) => toRelative(resolve(base, specifier)));
   return Object.entries(options.paths ?? {}).flatMap(([pattern, targets]) => {
     const star = pattern.indexOf("*");
     if (star === -1) return pattern === specifier ? targets.map((target) => toRelative(resolve(options.baseUrl ?? root, target))) : [];
@@ -142,7 +195,23 @@ function candidatePaths(specifier: string, fromFile: string, root: string, optio
     if (!specifier.startsWith(pattern.slice(0, star)) || !specifier.endsWith(suffix)) return [];
     const matched = specifier.slice(star, specifier.length - suffix.length);
     return targets.map((target) => toRelative(resolve(options.baseUrl ?? root, target.replace("*", () => matched))));
-  });
+  }).concat(fromBase);
+}
+
+/** The source file behind `@acme/db` or `@acme/db/client`, when the package is part of the project. */
+function localPackageFile(found: LocalPackage, subpath: string, scanned: Set<string>): string | null {
+  const inside = (path: string) => posix.join(found.folder, path);
+  const targets = found.targets(subpath ? `.${subpath}` : ".");
+  // A package often points at what it builds, such as `dist/index.js`. The source sits beside it.
+  const sources = targets.flatMap((target) => [target, target.replace(/^(\.\/)?(dist|build|lib|out)\//, "src/"), target.replace(/^(\.\/)?(dist|build|lib|out)\//, "")]);
+  const bases = [...sources, ...(subpath ? [`.${subpath}`, `src${subpath}`] : ["src/index", "index", "src/main"])];
+  for (const base of bases) {
+    const path = inside(base);
+    const stem = path.replace(/\.d\.[cm]?ts$|\.[cm]?[jt]sx?$/, "");
+    const hit = [path, ...["ts", "tsx", "mts", "js", "jsx", "mjs", "cjs"].flatMap((extension) => [`${stem}.${extension}`, `${stem}/index.${extension}`])].find((candidate) => scanned.has(candidate));
+    if (hit) return hit;
+  }
+  return null;
 }
 
 function createResolver(root: string, rootOptions: ts.CompilerOptions, scanned: Set<string>, context: ProjectContext) {
@@ -163,17 +232,27 @@ function createResolver(root: string, rootOptions: ts.CompilerOptions, scanned: 
     directoryExists: (path) => inside(path) && existsSync(path) && statSync(path).isDirectory(),
   };
   const cache = new Map<string, ImportTarget>();
+  const isGenerated = (specifier: string, fromFile: string, options: ts.CompilerOptions) =>
+    context.generatedClients.length > 0 && !context.dependencies.has(specifier.split("/")[0] as string) && candidatePaths(specifier, fromFile, root, options).some((path) => isInside(path, context.generatedClients));
+  const sourceAt = (paths: string[]) =>
+    paths.flatMap((path) => [path, ...["ts", "tsx", "mts", "js", "jsx", "mjs", "cjs"].flatMap((extension) => [`${path}.${extension}`, `${path}/index.${extension}`])]).find((path) => scanned.has(path)) ?? null;
   return (specifier: string, fromFile: string): ImportTarget => {
     const key = `${dirname(fromFile)}\0${specifier}`;
     const cached = cache.get(key);
     if (cached) return cached;
     const options = optionsFor(dirname(fromFile));
     let result: ImportTarget;
-    const internal = specifier.startsWith(".") || specifier.startsWith("/") || matchesPathAlias(specifier, options);
+    const fromFolder = /^[\w@]/.test(specifier) && !matchesPathAlias(specifier, options) ? sourceAt(candidatePaths(specifier, fromFile, root, options)) : null;
+    const internal = specifier.startsWith(".") || specifier.startsWith("/") || matchesPathAlias(specifier, options) || isGenerated(specifier, fromFile, options);
     const packageName = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
-    if (internal && context.generatedClients.length > 0 && candidatePaths(specifier, fromFile, root, options).some((path) => isInside(path, context.generatedClients))) {
+    if (fromFolder && !context.dependencies.has(packageName)) {
+      result = { type: "file", file: fromFolder };
+    } else if (internal && isGenerated(specifier, fromFile, options)) {
       // Generated code is usually ignored by Git, so recognise it by where the schema says it goes.
       result = { type: "package", pkg: "@prisma/client" };
+    } else if (!internal && context.localPackages.has(packageName)) {
+      const file = localPackageFile(context.localPackages.get(packageName) as LocalPackage, specifier.slice(packageName.length), scanned);
+      result = file ? { type: "file", file } : ASSET_SPECIFIER.test(specifier) ? { type: "asset" } : { type: "unresolved", specifier };
     } else if (!internal && context.workspacePackages.has(packageName)) {
       result = { type: "unresolved", specifier };
     } else if (ASSET_SPECIFIER.test(specifier) && !/\.(js|ts)x?$/.test(specifier)) {
@@ -210,6 +289,8 @@ function isTypePosition(node: Identifier): boolean {
 function symbolOf(node: Identifier): MorphSymbol | undefined {
   const parent = node.getParent();
   if (parent && Node.isShorthandPropertyAssignment(parent)) return parent.getValueSymbol();
+  // The `b` of `a.b` names no variable, and asking for it would make TypeScript work out the type of `a`.
+  if (parent && ((Node.isPropertyAccessExpression(parent) && parent.getNameNode() === node) || (Node.isPropertyAssignment(parent) && parent.getNameNode() === node) || (Node.isJsxAttribute(parent) && parent.getNameNode() === node))) return undefined;
   return node.getSymbol();
 }
 
@@ -218,6 +299,16 @@ function symbolOf(node: Identifier): MorphSymbol | undefined {
 function specifierOf(statement: ImportDeclaration | ExportDeclaration): string | null {
   const literal = statement.compilerNode.moduleSpecifier;
   return literal && ts.isStringLiteral(literal) ? literal.text : null;
+}
+
+/** Every name in `{ a, handlers: { GET, POST } }`, however deep. */
+function namesIn(pattern: Node): BindingElement[] {
+  if (!Node.isObjectBindingPattern(pattern) && !Node.isArrayBindingPattern(pattern)) return [];
+  return pattern.getElements().flatMap((element) => {
+    if (!Node.isBindingElement(element)) return [];
+    const inner = element.getNameNode();
+    return Node.isIdentifier(inner) ? [element] : namesIn(inner);
+  });
 }
 
 function unwrapExpression(node: Node): Node {
@@ -299,6 +390,8 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
   const regions: Region[] = [];
   /** Nodes that belong to a region, which the enclosing declaration skips. */
   const claimed = new Set<ts.Node>();
+  /** Loads inside a function whose result has a name, so that each use of it is followed. */
+  const boundLoads = new Set<ts.Node>();
 
   // Phase A: declarations, imports and exports of every file.
   // Every file is added before any is read: adding one makes TypeScript rebuild its whole program.
@@ -377,7 +470,9 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       } else if (Node.isPropertyDeclaration(member)) {
         const initializer = member.getInitializer();
         if (!initializer) continue;
-        if (isFunctionNode(initializer)) {
+        // `getUsers = asyncHandler(async (req, res) => ...)` is a method too.
+        const isWrapped = Node.isCallExpression(initializer) && initializer.getArguments().some((argument) => isFunctionNode(unwrapExpression(argument)));
+        if (isFunctionNode(initializer) || isWrapped) {
           if (member.isStatic()) found.statics.add(member.getName());
           found.members.set(member.getName(), initializer);
           addRegion(info, `${name}.${member.getName()}`, [initializer], member.getNameNode().getStartLineNumber());
@@ -387,6 +482,15 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       }
     }
     if (setup.length > 0) addRegion(info, `${name}.constructor`, setup, node.getConstructors()[0]?.getStartLineNumber() ?? (setup[0] as Node).getStartLineNumber());
+  }
+
+  /** The module behind `...users` in `module.exports = { ...users }`, when `users` comes from `require`. */
+  function spreadModule(info: FileInfo, node: Node): ImportTarget | null {
+    const required = requiredModule(info, node);
+    if (required) return required;
+    const declaration = Node.isIdentifier(node) ? symbolOf(node)?.getDeclarations()?.[0] : undefined;
+    const binding = declaration ? info.bindings.get(declaration.compilerNode) : undefined;
+    return binding && (binding.importedName === COMMONJS || binding.importedName === "*") ? binding.target : null;
   }
 
   /** `module.exports = ...`, `exports.name = ...` and `module.exports.name = ...`. */
@@ -416,8 +520,13 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       }
     };
     if (target === "module.exports") {
-      if (Node.isObjectLiteralExpression(value) && value.getProperties().every((property) => Node.isShorthandPropertyAssignment(property) || Node.isPropertyAssignment(property) || Node.isMethodDeclaration(property))) {
+      if (Node.isObjectLiteralExpression(value) && value.getProperties().every((property) => Node.isShorthandPropertyAssignment(property) || Node.isPropertyAssignment(property) || Node.isMethodDeclaration(property) || (Node.isSpreadAssignment(property) && spreadModule(info, property.getExpression()) !== null))) {
         for (const property of value.getProperties()) {
+          if (Node.isSpreadAssignment(property)) {
+            const spread = spreadModule(info, property.getExpression());
+            if (spread) info.starExports.push(spread);
+            continue;
+          }
           if (Node.isShorthandPropertyAssignment(property)) {
             info.exports.set(property.getName(), { type: "local", name: property.getName() });
           } else if (Node.isMethodDeclaration(property)) {
@@ -455,9 +564,32 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     if (target.type === "file") importGraph.get(from)?.add(target.file);
   }
 
+  /** `const routes = require("./routes")` and `const { list } = await import("./users")` inside a function. */
+  function collectInnerImports(info: FileInfo) {
+    if (!/\b(require|import)\s*\(/.test(info.source.getFullText())) return;
+    for (const declaration of info.source.getDescendantsOfKind(SyntaxKind.VariableDeclaration)) {
+      if (info.bindings.has(declaration.compilerNode) || declaration.getVariableStatement()?.getParent() === info.source) continue;
+      let value = declaration.getInitializer();
+      if (value && Node.isAwaitExpression(value)) value = value.getExpression();
+      const member = value && Node.isPropertyAccessExpression(value) ? value : null;
+      const call = member ? member.getExpression() : value;
+      const argument = call && Node.isCallExpression(call) ? call.getArguments()[0] : undefined;
+      const isImport = call && Node.isCallExpression(call) && call.getExpression().getKind() === SyntaxKind.ImportKeyword && argument && Node.isStringLiteral(argument);
+      const target = isImport ? resolveSpecifier(argument.getLiteralText(), info.path) : requiredModule(info, call);
+      if (!target) continue;
+      noteImport(info.path, target);
+      const nameNode = declaration.getNameNode();
+      if (Node.isIdentifier(nameNode)) info.bindings.set(declaration.compilerNode, { target, importedName: member ? member.getName() : isImport ? "*" : COMMONJS, typeOnly: false });
+      else for (const element of namesIn(nameNode)) info.bindings.set(element.compilerNode, { target, importedName: element.getPropertyNameNode()?.getText() ?? element.getName(), typeOnly: false });
+      // Each use is linked where it is written, so loading the file does not count as using all of it.
+      if (target.type === "file" && call && !(isImport && Node.isIdentifier(nameNode))) boundLoads.add(call.compilerNode);
+    }
+  }
+
   function collectFile(info: FileInfo) {
     const { source, path } = info;
     addSymbol(info, MODULE_SYMBOL, 1, false);
+    collectInnerImports(info);
     for (const statement of source.getStatements()) {
       if (Node.isImportDeclaration(statement)) {
         const specifier = specifierOf(statement);
@@ -506,7 +638,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
           if (required && !statement.isExported()) {
             noteImport(path, required);
             if (Node.isIdentifier(nameNode)) info.bindings.set(declaration.compilerNode, { target: required, importedName: member ? member.getName() : COMMONJS, typeOnly: false });
-            else for (const element of nameNode.getElements()) if (Node.isBindingElement(element)) info.bindings.set(element.compilerNode, { target: required, importedName: element.getPropertyNameNode()?.getText() ?? element.getName(), typeOnly: false });
+            else for (const element of namesIn(nameNode)) info.bindings.set(element.compilerNode, { target: required, importedName: element.getPropertyNameNode()?.getText() ?? element.getName(), typeOnly: false });
             claimed.add(declaration.compilerNode);
             continue;
           }
@@ -521,8 +653,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
             if (statement.isExported()) info.exports.set(name, { type: "local", name });
           } else {
             // `const { a, b } = x`: each name resolves to its binding element.
-            for (const element of nameNode.getElements()) {
-              if (!Node.isBindingElement(element)) continue;
+            for (const element of namesIn(nameNode)) {
               const elementName = element.getName();
               info.topLevel.set(element.compilerNode, elementName);
               addSymbol(info, elementName, element.getStartLineNumber(), statement.isExported());
@@ -668,6 +799,8 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
   const taken = new Set(routes.map((route) => route.url));
   routes.push(...buildPagesRoutes(codeFiles, context.pagesDir, exportsOf, (file) => checkedMethods(infos.get(file))).filter((route) => !taken.has(route.url)));
   // Phase B: find every Prisma client, following factories and re-exports to a fixed point.
+  /** True once values kept on the app, the request or the global object are known. */
+  let sharedReady = false;
   const prismaClients = new Set<string>();
   const clientFiles = new Set<string>();
   /** `file#function:index` of parameters whose declared type is a Prisma client. */
@@ -765,6 +898,20 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     return required?.type === "file" ? resolveExport(required.file, COMMONJS) : null;
   }
 
+  /** What an object written in the code holds under `config.api.prefix`. */
+  function propertyOf(info: FileInfo, access: import("ts-morph").PropertyAccessExpression, depth = 0): { info: FileInfo; node: Node } | null {
+    if (depth > 5) return null;
+    const holder = unwrapExpression(access.getExpression());
+    const symbol = resolveValue(info, holder);
+    const home = symbol ? infoOf(symbol) : undefined;
+    const nested = !symbol && Node.isPropertyAccessExpression(holder) ? propertyOf(info, holder, depth + 1) : null;
+    const held = nested ?? (symbol && home ? { info: home, node: home.values.get(nameOf(symbol)) } : null);
+    const object = unwrapped(held?.node);
+    const property = object && Node.isObjectLiteralExpression(object) ? object.getProperty(access.getName()) : undefined;
+    const value = property && Node.isPropertyAssignment(property) ? property.getInitializer() : property && Node.isShorthandPropertyAssignment(property) ? property.getNameNode() : undefined;
+    return held && value ? { info: held.info, node: value } : null;
+  }
+
   /** A string the code fixes: a literal, a constant, or a template made of those. */
   function constString(info: FileInfo, node: Node | undefined, depth = 0): string | null {
     const value = unwrapped(node);
@@ -785,10 +932,8 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       return left === null || right === null ? null : left + right;
     }
     if (Node.isPropertyAccessExpression(value)) {
-      const object = resolveValue(info, value.getExpression());
-      const held = object ? unwrapped(infoOf(object)?.values.get(nameOf(object))) : undefined;
-      const property = held && Node.isObjectLiteralExpression(held) ? held.getProperty(value.getName()) : undefined;
-      if (object && property && Node.isPropertyAssignment(property)) return constString(infoOf(object) as FileInfo, property.getInitializer(), depth + 1);
+      const found = propertyOf(info, value);
+      if (found) return constString(found.info, found.node, depth + 1);
     }
     const symbol = resolveValue(info, value);
     const target = symbol ? infoOf(symbol) : undefined;
@@ -803,9 +948,15 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
   type HeldType = { kind: "class"; id: string } | { kind: "package"; pkg: string; name: string; argument?: Node } | { kind: "unresolved"; name: string };
 
   /** What a type annotation names. Null for plain data such as strings. */
-  function heldType(info: FileInfo, type: Node | undefined): HeldType | null {
+  function heldType(info: FileInfo, type: Node | undefined, depth = 0): HeldType | null {
     if (!type || !Node.isTypeReference(type)) return null;
     const name = type.getTypeName();
+    // `type AppDatabase = Kysely<Schema>`, here or in another file.
+    const binding = Node.isIdentifier(name) ? bindingForIdentifier(info, name) : null;
+    const home = binding?.target.type === "file" ? infos.get(binding.target.file) : binding ? undefined : info;
+    const alias = Node.isIdentifier(name) && depth < 4 ? home?.source.getTypeAlias(binding ? binding.importedName : name.getText()) : undefined;
+    const aliased = alias && home ? heldType(home, alias.getTypeNode(), depth + 1) : null;
+    if (aliased && aliased.kind !== "unresolved") return aliased;
     const from = packageOf(info, name);
     if (from) return { kind: "package", ...from, ...(type.getTypeArguments()[0] ? { argument: type.getTypeArguments()[0] as Node } : {}) };
     const symbol = resolveValue(info, name);
@@ -830,15 +981,19 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     for (const parameter of constructor?.getParameters() ?? []) {
       if (parameter.isParameterProperty() && parameter.getName() === name) return { type: heldType(owner.info, parameter.getTypeNode()), ...injection(parameter.getDecorators()) };
     }
-    const assigned = constructor
-      ?.getDescendantsOfKind(SyntaxKind.BinaryExpression)
-      .find((item) => item.getOperatorToken().getKind() === SyntaxKind.EqualsToken && item.getLeft().getText() === `this.${name}`)
-      ?.getRight();
+    const assignedIn = (body: Node | undefined) =>
+      body
+        ?.getDescendantsOfKind(SyntaxKind.BinaryExpression)
+        .find((item) => item.getOperatorToken().getKind() === SyntaxKind.EqualsToken && item.getLeft().getText() === `this.${name}` && !["null", "undefined"].includes(item.getRight().getText()))
+        ?.getRight();
+    // `onModuleInit() { this.client = createClient() }` sets it later.
+    const assigned = assignedIn(constructor) ?? assignedIn(owner.node);
     const parameter = assigned && Node.isIdentifier(assigned) ? constructor?.getParameter(assigned.getText()) : undefined;
     const property = owner.node.getInstanceProperty(name);
     const declared = property && Node.isPropertyDeclaration(property) ? property : undefined;
     if (!declared && !assigned) return null;
-    const value = declared?.getInitializer() ?? (parameter ? undefined : assigned);
+    const initial = declared?.getInitializer();
+    const value = initial && !["null", "undefined"].includes(initial.getText()) ? initial : parameter ? undefined : assigned;
     const type = heldType(owner.info, parameter?.getTypeNode()) ?? heldType(owner.info, declared?.getTypeNode());
     return { type, ...(value ? { value } : {}), ...injection(declared?.getDecorators() ?? parameter?.getDecorators() ?? []) };
   }
@@ -907,12 +1062,20 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     const value = unwrapped(node);
     if (!value || depth > 4) return false;
     if (Node.isIdentifier(value) && isPrismaClientIdentifier(info, value, depth)) return true;
+    if (sharedReady && Node.isPropertyAccessExpression(value)) {
+      const kept = sharedValues.get(sharedName(info, value) ?? "");
+      if (kept?.some((item) => expressionIsClient(item.info, item.value, depth + 1))) return true;
+    }
     if (Node.isThisExpression(value) || Node.isIdentifier(value) || Node.isPropertyAccessExpression(value)) {
       const holder = instanceClass(info, value);
       if (holder) return isPrismaClass(holder.id);
     }
-    if (Node.isPropertyAccessExpression(value) && Node.isThisExpression(value.getExpression())) {
-      const owner = enclosingClass(value, info);
+    if (Node.isPropertyAccessExpression(value)) {
+      // `this.prisma`, or `this.users.model` where `users` is an object of the project that keeps the client.
+      // `export default { client, query }`, then `prisma.client.user.findMany()`.
+      const written = propertyOf(info, value);
+      if (written && expressionIsClient(written.info, written.node, depth + 1)) return true;
+      const owner = Node.isThisExpression(value.getExpression()) ? enclosingClass(value, info) : instanceClass(info, value.getExpression());
       for (const item of owner ? lineage(owner.id) : []) {
         const held = classProperty(item, value.getName());
         if (!held) continue;
@@ -965,7 +1128,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       return symbol !== null && classById.has(symbol) && isPrismaClass(symbol);
     }
     if (Node.isIdentifier(node)) return isPrismaClientIdentifier(info, node, depth + 1);
-    if (Node.isThisExpression(node)) return isPrismaClient(info, node, depth + 1);
+    if (Node.isThisExpression(node) || Node.isPropertyAccessExpression(node)) return isPrismaClient(info, node, depth + 1);
     if (Node.isParenthesizedExpression(node) || Node.isAsExpression(node) || Node.isNonNullExpression(node) || Node.isSatisfiesExpression(node)) return expressionIsClient(info, node.getExpression(), depth + 1);
     if (Node.isBinaryExpression(node)) {
       const operator = node.getOperatorToken().getKind();
@@ -990,29 +1153,56 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
         // A method that hands out the client: `this.prisma.withSoftDelete().user.findMany()`.
         const holder = instanceClass(info, callee.getExpression());
         const body = holder?.members.get(callee.getName());
-        if (holder && body) return depth < 4 && functionReturnsClient(holder.info, body);
+        if (holder && body) return depth < 4 && functionReturnsClient(holder.info, body, depth + 2);
       }
     }
     return false;
   }
 
-  function functionReturnsClient(info: FileInfo, node: Node): boolean {
+  /** Values given to a top-level variable after its declaration: `db = connect()`, anywhere in its file. */
+  const assignments = new Map<string, { name: string; value: Node; node: Node }[]>();
+  function assignedTo(info: FileInfo): { name: string; value: Node; node: Node }[] {
+    const known = assignments.get(info.path);
+    if (known) return known;
+    const found: { name: string; value: Node; node: Node }[] = [];
+    for (const item of info.source.getDescendantsOfKind(SyntaxKind.BinaryExpression)) {
+      if (![SyntaxKind.EqualsToken, SyntaxKind.QuestionQuestionEqualsToken, SyntaxKind.BarBarEqualsToken].includes(item.getOperatorToken().getKind())) continue;
+      const left = unwrapExpression(item.getLeft());
+      const name = Node.isIdentifier(left) ? topLevelNameForIdentifier(info, left) : null;
+      if (name) found.push({ name, value: item.getRight(), node: item });
+    }
+    assignments.set(info.path, found);
+    return found;
+  }
+
+  function functionReturnsClient(info: FileInfo, node: Node, depth = 0): boolean {
     const body = Node.isFunctionDeclaration(node) || Node.isArrowFunction(node) || Node.isFunctionExpression(node) || Node.isMethodDeclaration(node) ? node.getBody() : undefined;
     if (!body) return false;
-    if (!Node.isBlock(body)) return expressionIsClient(info, body);
+    if (!Node.isBlock(body)) return expressionIsClient(info, body, depth);
     return body.getDescendantsOfKind(SyntaxKind.ReturnStatement).some((statement) => {
       const expression = statement.getExpression();
-      return expression ? expressionIsClient(info, expression) : false;
+      return expression ? expressionIsClient(info, expression, depth) : false;
     });
   }
 
   for (let round = 0; round < 4; round++) {
     const before = prismaClients.size;
     for (const info of infos.values()) {
+      for (const { name, value } of assignedTo(info)) {
+        // `let prisma: PrismaClient`, then `prisma = new PrismaClient()` inside an `if`.
+        if (!prismaClients.has(`${info.path}#${name}`) && expressionIsClient(info, value)) {
+          prismaClients.add(`${info.path}#${name}`);
+          clientFiles.add(info.path);
+        }
+      }
       for (const statement of info.source.getStatements()) {
         if (Node.isVariableStatement(statement)) {
           for (const declaration of statement.getDeclarations()) {
             const initializer = declaration.getInitializer();
+            if (Node.isIdentifier(declaration.getNameNode()) && isClientType(info, declaration.getTypeNode())) {
+              prismaClients.add(`${info.path}#${declaration.getName()}`);
+              clientFiles.add(info.path);
+            }
             if (!initializer || !Node.isIdentifier(declaration.getNameNode())) continue;
             const isFunction = Node.isArrowFunction(initializer) || Node.isFunctionExpression(initializer);
             if (isFunction ? functionReturnsClient(info, initializer) : expressionIsClient(info, initializer)) {
@@ -1214,6 +1404,9 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     if (Node.isPropertyAccessExpression(node)) {
       const locals = localsOf(info, node.getExpression());
       if (locals) return `${locals}.${node.getName()}`;
+      const holder = unwrapExpression(node.getExpression());
+      if (Node.isIdentifier(holder) && /^(global|globalThis)$/.test(holder.getText()) && !GLOBAL_MEMBERS.has(node.getName())) return `global.${node.getName()}`;
+      if (Node.isIdentifier(holder) && /^_?(res|response)$/.test(holder.getText()) && isParameter(holder) && !RESPONSE_MEMBERS.has(node.getName()) && Node.isPropertyAccessExpression(node.getParent())) return `res.${node.getName()}`;
       return isRequest(unwrapExpression(node.getExpression())) && !REQUEST_MEMBERS.has(node.getName()) ? `req.${node.getName()}` : null;
     }
     if (!Node.isCallExpression(node) || node.getArguments().length !== 1) return null;
@@ -1225,9 +1418,9 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
 
   for (const info of infos.values()) {
     const keep = (key: string, value: Node) => sharedValues.set(key, [...(sharedValues.get(key) ?? []), { info, value }]);
-    if (!/\blocals\b|\breq(uest)?\.|\.set\(/.test(info.source.getFullText())) continue;
+    if (!/\blocals\b|\breq(uest)?\.|\.set\(|\bglobal(This)?\b/.test(info.source.getFullText())) continue;
     for (const item of info.source.getDescendantsOfKind(SyntaxKind.BinaryExpression)) {
-      if (item.getOperatorToken().getKind() !== SyntaxKind.EqualsToken) continue;
+      if (![SyntaxKind.EqualsToken, SyntaxKind.QuestionQuestionEqualsToken, SyntaxKind.BarBarEqualsToken].includes(item.getOperatorToken().getKind())) continue;
       const key = sharedName(info, unwrapExpression(item.getLeft()));
       if (key) keep(key, item.getRight());
     }
@@ -1237,6 +1430,8 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       if (name && value && Node.isPropertyAccessExpression(callee) && callee.getName() === "set" && Node.isStringLiteral(name) && isExpressApp(info, callee.getExpression())) keep(`app.get("${name.getLiteralText()}")`, value);
     }
   }
+
+  sharedReady = true;
 
   type Kept = { kind: "package"; pkg: string; name: string } | { kind: "class"; owner: ClassInfo } | { kind: "plain" };
   /** What an expression gives: an object of a package, an object of a project class, or plain data. Null when that is not settled. */
@@ -1264,8 +1459,10 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       if (!home || !fn || !(Node.isFunctionDeclaration(fn) || Node.isArrowFunction(fn) || Node.isFunctionExpression(fn))) return null;
       const body = fn.getBody();
       const results = body && Node.isBlock(body) ? body.getDescendantsOfKind(SyntaxKind.ReturnStatement).map((item) => item.getExpression()) : [body];
-      return results.length > 0 ? keptValue(home, results[0], depth + 1) : null;
+      return results.map((result) => keptValue(home, result, depth + 1)).find((result) => result !== null && result.kind !== "plain") ?? null;
     }
+    if (Node.isBinaryExpression(value) && [SyntaxKind.QuestionQuestionToken, SyntaxKind.BarBarToken].includes(value.getOperatorToken().getKind())) return keptValue(info, value.getLeft(), depth + 1) ?? keptValue(info, value.getRight(), depth + 1);
+    if (Node.isConditionalExpression(value)) return keptValue(info, value.getWhenTrue(), depth + 1) ?? keptValue(info, value.getWhenFalse(), depth + 1);
     if (Node.isPropertyAccessExpression(value)) {
       const holder = keptValue(info, value.getExpression(), depth + 1);
       return holder?.kind === "package" ? holder : null;
@@ -1281,6 +1478,15 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     }
     return null;
   }
+  /** `new Map()`, `document.createElement("a")` and the like: made by the language or the browser, not by the project. */
+  function isBuiltIn(node: Node): boolean {
+    let value = unwrapExpression(node);
+    if (Node.isAwaitExpression(value)) value = unwrapExpression(value.getExpression());
+    if (!Node.isCallExpression(value) && !Node.isNewExpression(value)) return false;
+    const start = startOf(value.getExpression());
+    return Node.isIdentifier(start) && !/^(global|globalThis|require)$/.test(start.getText()) && !symbolOf(start)?.getDeclarations()?.length;
+  }
+
   /** What is kept under a name, when every assignment agrees. */
   function sharedValue(key: string): Kept | null {
     const kept = (sharedValues.get(key) ?? []).filter(({ value }) => !["null", "undefined"].includes(value.getText())).map(({ info, value }) => keptValue(info, value));
@@ -1289,25 +1495,38 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     return first && kept.every(same) ? first : null;
   }
 
+  const startup = server.startupFiles;
+  /** Holds no syntax node: the nodes of a file are released once it has been read. */
+  const suspects: { owner: string; at: Place; symbol: string | null; table?: ModelNode; operation?: string; detail: string; kept: Kept | null }[] = [];
+
   // Phase C: walk every declaration body and record links, each with file:line evidence.
   const edges = new Map<string, Edge>();
   const unknowns: UnknownNote[] = startUnknowns;
   const services = new Map<string, ServiceNode>();
   const modelByDelegate = new Map(models.map((model) => [delegateName(model.name), model]));
 
-  function addEdge(from: string, to: string, kind: EdgeKind, state: EdgeState, node: Node, file: string, detail?: string, method?: string) {
+  /** A spot in a file, for links recorded after its nodes are gone. */
+  interface Place {
+    file: string;
+    line: number;
+    name: string;
+  }
+  const lineOf = (at: Node | Place) => ("line" in at ? at.line : at.getStartLineNumber());
+
+  function addEdge(from: string, to: string, kind: EdgeKind, state: EdgeState, node: Node | Place, file: string, detail?: string, method?: string) {
     const key = `${from}|${to}|${kind}|${state}|${detail ?? ""}|${method ?? ""}`;
     if (edges.has(key)) return;
-    edges.set(key, { from, to, kind, state, evidence: { file, line: node.getStartLineNumber() }, ...(detail ? { detail } : {}), ...(method ? { method } : {}) });
+    edges.set(key, { from, to, kind, state, evidence: { file, line: lineOf(node) }, ...(detail ? { detail } : {}), ...(method ? { method } : {}) });
   }
 
-  function addUnknown(file: string, owner: string, node: Node, reason: UnknownReason, detail?: string) {
-    unknowns.push({ file, owner, line: node.getStartLineNumber(), reason, ...(detail ? { detail } : {}) });
+  function addUnknown(file: string, owner: string, node: Node | Place, reason: UnknownReason, detail?: string) {
+    unknowns.push({ file, owner, line: lineOf(node), reason, ...(detail ? { detail } : {}) });
   }
 
   /** `name` is what the code imports from the package. `shown` is the word on the cited line, when it differs. */
-  function usePackage(pkg: string, from: string, node: Node, file: string, name?: string, shown = name) {
-    const detail = shown === COMMONJS || shown === "default" ? node.getText().match(/^\w+/)?.[0] : shown;
+  function usePackage(pkg: string, from: string, node: Node | Place, file: string, name?: string, shown = name) {
+    if (isRegistry(pkg)) addUnknown(file, from, node, "shared-state", REGISTRY_NOTE(pkg));
+    const detail = shown === COMMONJS || shown === "default" ? ("line" in node ? node.name : node.getText().match(/^\w+/)?.[0]) : shown;
     const service = serviceFor(pkg, name === COMMONJS ? "default" : name);
     if (service) {
       services.set(service.id, { id: service.id, pkg, label: service.label, category: service.category });
@@ -1388,7 +1607,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       if (Node.isIdentifier(node)) {
         handleIdentifier(node);
       } else if (Node.isPropertyAccessExpression(node)) {
-        if (!handleShared(node)) handlePropertyAccess(node);
+        if (!handleShared(node) || (usesPrisma && isPrismaClient(info, node.getExpression()))) handlePropertyAccess(node);
       } else if (Node.isElementAccessExpression(node)) {
         handleElementAccess(node);
       } else if (Node.isCallExpression(node)) {
@@ -1401,6 +1620,11 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
         handleJsxAttribute(node);
       } else if (Node.isStringLiteral(node) || Node.isNoSubstitutionTemplateLiteral(node)) {
         handlePathMention(node);
+        if (SQL_TEXT.test(node.getLiteralText())) noteHint(node, "SQL text");
+      } else if (Node.isTemplateExpression(node)) {
+        if (SQL_TEXT.test(`${node.getHead().getLiteralText()}x ${node.getTemplateSpans().map((span) => span.getLiteral().getLiteralText()).join("x ")}`)) noteHint(node, "SQL text");
+      } else if (Node.isPropertyAssignment(node) && CONNECTION_FIELD.test(node.getName()) && !Node.isStringLiteral(node.getInitializerOrThrow())) {
+        noteHint(node, `the setting ${node.getName()}`);
       }
       node.forEachChild(visit);
     };
@@ -1424,8 +1648,18 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       const holder = parent && Node.isCallExpression(parent) && parent.getArguments().includes(outer as never) ? startOf(parent.getExpression()).getText() : null;
       // `res.json(req.user)` only sends the value back.
       const isPassed = holder !== null && !/^_?(res|response|next|console|JSON|String|Number|Boolean|Object)$/.test(holder);
+      // `const user = req.user`, then `user.save()`.
+      const named = parent && Node.isVariableDeclaration(parent) ? parent.getNameNode() : undefined;
+      const isUsed =
+        named !== undefined &&
+        Node.isIdentifier(named) &&
+        (parent?.getFirstAncestor((item) => Node.isBlock(item))?.getDescendantsOfKind(SyntaxKind.CallExpression) ?? []).some((call) => {
+          const callee = call.getExpression();
+          const start = Node.isPropertyAccessExpression(callee) ? startOf(callee) : undefined;
+          return start !== undefined && Node.isIdentifier(start) && start.getText() === named.getText() && !PLAIN_METHODS.has((callee as import("ts-morph").PropertyAccessExpression).getName());
+        });
       const isNamed = parent !== undefined && (Node.isVariableDeclaration(parent) || Node.isPropertyAssignment(parent) || Node.isReturnStatement(parent));
-      noteShared(key, node, isCalled, isPassed || isNamed, member);
+      noteShared(key, node, isCalled || isUsed, isPassed || isNamed, member);
       return true;
     }
 
@@ -1434,6 +1668,11 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       const kept = sharedValue(key);
       if (kept?.kind === "plain") return;
       const at = member?.getNameNode() ?? node;
+      if (kept?.kind === "package" && PRISMA_PACKAGE.test(kept.pkg)) {
+        // Each query on it is read where it is written. Only handing it on loses track of it.
+        if (isHandedOn) addUnknown(file, owner, node, "client-passed", "The database client is passed on here, and what receives it is not followed");
+        return;
+      }
       if (kept?.kind === "package") {
         usePackage(kept.pkg, owner, at, file, kept.name, member?.getName() ?? key.match(/\w+(?="?\)?$)/)?.[0]);
         return;
@@ -1465,6 +1704,12 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       const callee = call.getExpression();
       if (!Node.isPropertyAccessExpression(callee)) return;
       const start = startOf(callee.getExpression());
+      noteSuspect(callee, start);
+      // `R.findOne("user")`, from a library that is not in the list of databases.
+      const library = Node.isIdentifier(start) ? bindingForIdentifier(info, start)?.target : undefined;
+      if (library?.type === "package" && DATABASE_CALLS.has(callee.getName()) && !serviceFor(library.pkg) && !PRISMA_PACKAGE.test(library.pkg) && !NOT_DATABASES.test(library.pkg)) {
+        addUnknown(file, owner, call, "dynamic-model-access", `Possibly a database call: ${library.pkg} is not a library the scan knows`);
+      }
       if (!isParameter(start) || isRequest(start)) return;
       const declaration = symbolOf(start as Identifier)?.getDeclarations()?.[0];
       const type = declaration && Node.isParameterDeclaration(declaration) ? heldType(info, declaration.getTypeNode()) : null;
@@ -1472,9 +1717,65 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
         usePackage(type.pkg, owner, callee.getNameNode(), file, type.name, callee.getName());
         return;
       }
+      if (declaration && isChosenByCaller(callee, declaration, type)) {
+        addUnknown(file, owner, call, "injected-dependency", `What ${start.getText()} is depends on the caller, so ${callee.getName()} was not followed`);
+        return;
+      }
       if (type?.kind === "class" || !DATABASE_CALLS.has(callee.getName())) return;
       if ((usesPrisma && isPrismaClient(info, start)) || modelOf(info, callee.getExpression())) return;
       addUnknown(file, owner, call, "dynamic-model-access", `Possibly a database call: what ${start.getText()} is could not be settled`);
+    }
+
+    /** `(store) => router.get("/", () => store.load())`: the route is written here, and what it calls is given from outside. */
+    function isChosenByCaller(callee: import("ts-morph").PropertyAccessExpression, declaration: Node, type: ReturnType<typeof heldType>): boolean {
+      const name = callee.getName();
+      if (type?.kind === "class") {
+        const declared = classById.get(type.id)?.node.getInstanceMethod(name);
+        return declared !== undefined && !declared.getBody() && declared.isAbstract();
+      }
+      if (PLAIN_METHODS.has(name) || LOG_METHODS.has(name) || DATABASE_CALLS.has(name)) return false;
+      const giver = declaration.getFirstAncestor((node) => Node.isFunctionLikeDeclaration(node));
+      if (!giver || callee.getFirstAncestor((node) => Node.isFunctionLikeDeclaration(node)) === giver) return false;
+      // In `users.map((user) => ...)`, the value comes from the line itself.
+      const place = giver.getParent();
+      return !(place && (Node.isCallExpression(place) || Node.isNewExpression(place)));
+    }
+
+    /** Something a path without a database would have no use for. */
+    function noteHint(node: Node, detail: string) {
+      // The text of a seed or of an article is only text. Code hands a query to something.
+      const isGiven = node.getFirstAncestor((ancestor) => Node.isCallExpression(ancestor) || Node.isNewExpression(ancestor) || Node.isTaggedTemplateExpression(ancestor) || Node.isFunctionDeclaration(ancestor) || Node.isArrowFunction(ancestor));
+      if (detail === "SQL text" && !(isGiven && (Node.isCallExpression(isGiven) || Node.isNewExpression(isGiven)))) return;
+      suspects.push({ owner, at: { file, line: node.getStartLineNumber(), name: detail }, kept: null, symbol: null, detail });
+    }
+
+    /**
+     * A last check, for code that looks like it reaches a database through something the scan did not identify.
+     * Whether it matters is decided at the end, once it is known what each symbol reaches.
+     */
+    function noteSuspect(callee: import("ts-morph").PropertyAccessExpression, start: Node) {
+      const object = unwrapExpression(callee.getExpression());
+      const table = Node.isPropertyAccessExpression(object) ? modelByDelegate.get(object.getName()) : undefined;
+      const isPrismaShape = table !== undefined && operationKind(callee.getName()) !== null;
+      const names: string[] = [];
+      for (let current: Node = object; ; ) {
+        if (Node.isPropertyAccessExpression(current)) names.push(current.getName());
+        else if (Node.isIdentifier(current)) names.push(current.getText());
+        if (!Node.isPropertyAccessExpression(current) && !Node.isElementAccessExpression(current) && !Node.isCallExpression(current)) break;
+        current = unwrapExpression(current.getExpression());
+      }
+      const handle = names.find((name) => DATABASE_HANDLE.test(name));
+      if (!isPrismaShape && !handle) return;
+      if (resolveValue(info, callee)) return; // `db.ping()`, where `db` is a module of the project.
+      const binding = Node.isIdentifier(start) ? bindingForIdentifier(info, start) : null;
+      if (binding?.target.type === "package" || binding?.target.type === "unresolved") return;
+      const top = Node.isIdentifier(start) ? topLevelNameForIdentifier(info, start) : null;
+      const symbol = binding?.target.type === "file" ? (resolveExport(binding.target.file, binding.importedName) ?? `${binding.target.file}#${MODULE_SYMBOL}`) : top ? `${file}#${top}` : null;
+      const local = Node.isIdentifier(start) ? symbolOf(start)?.getDeclarations()?.[0] : undefined;
+      const held = local && Node.isVariableDeclaration(local) ? unwrapped(local.getInitializer()) : undefined;
+      // `const db = { books: [] }` is written right here.
+      if (held && (Node.isObjectLiteralExpression(held) || Node.isArrayLiteralExpression(held) || isBuiltIn(held))) return;
+      suspects.push({ owner, at: { file, line: callee.getStartLineNumber(), name: callee.getName() }, kept: keptValue(info, start), symbol, ...(isPrismaShape && table ? { table, operation: callee.getName() } : {}), detail: handle ?? (object as import("ts-morph").PropertyAccessExpression).getName() });
     }
 
     function handleIdentifier(id: Identifier) {
@@ -1491,6 +1792,8 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
           usePackage(binding.target.pkg, owner, id, file, binding.importedName === "*" ? undefined : binding.importedName);
           return;
         }
+        // The import itself belongs to the file. What uses it must say so too, since a startup file is not part of a request.
+        if (binding.target.type === "unresolved" && startup.has(file)) addUnknown(file, owner, id, "unresolved-import", binding.target.specifier);
         if (binding.target.type !== "file") return;
         const followed = followObject(binding.target.file, binding.importedName, id);
         if (followed && "file" in followed) {
@@ -1508,6 +1811,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
         const used = followed ? (classifyMember(node) ?? usage) : usage;
         const detail = binding.importedName === "*" || binding.importedName === COMMONJS ? id.getText() : binding.importedName;
         const targets = resolved ? (narrow(resolved, node) ?? [resolved]) : [`${binding.target.file}#${MODULE_SYMBOL}`];
+        if (!resolved && binding.importedName !== "*" && binding.importedName !== COMMONJS) addUnknown(file, owner, id, "unresolved-import", `${binding.importedName} was not found in ${binding.target.file}`);
         if (resolved && linkConstructor(resolved, node)) return;
         for (const target of targets) if (target !== owner) addEdge(owner, target, used, "proven", Node.isPropertyAccessExpression(node) ? node.getNameNode() : id, file, Node.isPropertyAccessExpression(node) ? node.getName() : detail);
         return;
@@ -1689,6 +1993,10 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
           importGraph.get(file)?.add(target.file);
           const targetInfo = infos.get(target.file);
           const hasDefault = targetInfo?.exports.has("default");
+          if (boundLoads.has(call.compilerNode)) {
+            addEdge(owner, `${target.file}#${MODULE_SYMBOL}`, "dynamic-import", "proven", call, file);
+            return;
+          }
           const destinations = hasDefault ? ["default"] : [...(targetInfo?.exports.keys() ?? [])];
           if (destinations.length === 0) addEdge(owner, `${target.file}#${MODULE_SYMBOL}`, "dynamic-import", "proven", call, file);
           for (const name of destinations) addEdge(owner, resolveExport(target.file, name) ?? `${target.file}#${MODULE_SYMBOL}`, "dynamic-import", "proven", call, file, name);
@@ -1802,7 +2110,9 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       }
     }
 
-    for (const root of roots) visitNode(root);
+    project.forgetNodesCreatedInBlock(() => {
+      for (const root of roots) visitNode(root);
+    });
   }
 
   // Links that come from how classes and objects are built, not from a line that uses them.
@@ -1831,6 +2141,38 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     }
   }
   for (const { info, name, nodes } of regions) walkOwner(info, name, nodes);
+
+  // `let client`, then `client = new MongoClient()` or `state.client = ...`: what the name holds is what it was given.
+  const settled = new Set<string>();
+  for (const info of infos.values()) {
+    const given = assignedTo(info).map(({ name, value, node }) => ({ target: `${info.path}#${name}`, value, node }));
+    for (const item of info.source.getDescendantsOfKind(SyntaxKind.BinaryExpression)) {
+      if (item.getOperatorToken().getKind() !== SyntaxKind.EqualsToken) continue;
+      const left = unwrapExpression(item.getLeft());
+      if (!Node.isPropertyAccessExpression(left)) continue;
+      const start = startOf(left);
+      if (!Node.isIdentifier(start) || /^(module|exports|window|document|global|globalThis|process)$/.test(start.getText())) continue;
+      const target = resolveValue(info, start);
+      if (target) given.push({ target, value: item.getRight(), node: item });
+    }
+    for (const { target, value, node } of given) {
+      const made = unwrapExpression(value);
+      if (!value.getDescendantsOfKind(SyntaxKind.CallExpression).length && !Node.isCallExpression(made) && !Node.isNewExpression(made) && !value.getDescendantsOfKind(SyntaxKind.NewExpression).length) continue;
+      const kept = keptValue(info, value);
+      if (kept?.kind === "plain" || target.endsWith(`#${MODULE_SYMBOL}`)) continue;
+      if (kept?.kind === "package") {
+        // Other services are linked where they are created. A database must be linked from every name that holds it.
+        if (serviceFor(kept.pkg, kept.name)?.category === "database" || isRegistry(kept.pkg)) usePackage(kept.pkg, target, node, info.path, kept.name, nameOf(target));
+      } else if (kept?.kind === "class") {
+        addEdge(target, kept.owner.id, "references", "proven", node, info.path, nameOf(target));
+      } else if (!prismaClients.has(target) && !isBuiltIn(value)) {
+        const key = `${target}|${info.path}`;
+        if (settled.has(key)) continue;
+        settled.add(key);
+        addUnknown(info.path, target, node, "shared-state", SHARED_STATE(nameOf(target)));
+      }
+    }
+  }
 
   for (const info of infos.values()) {
     const moduleOwner = MODULE_SYMBOL;
@@ -1862,9 +2204,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
           walkOwner(info, owner, [initializer]);
           if (!Node.isIdentifier(nameNode)) {
             // Destructured top-level names all depend on the same initialiser.
-            for (const element of nameNode.getElements()) {
-              if (Node.isBindingElement(element)) walkOwner(info, element.getName(), [initializer]);
-            }
+            for (const element of namesIn(nameNode)) walkOwner(info, element.getName(), [initializer]);
           }
         }
       } else if (Node.isClassDeclaration(statement)) {
@@ -1885,13 +2225,57 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     }
   }
 
+  // Code that looks like a query on something not identified only matters where no database was found.
+  const followed = new Map<string, string[]>();
+  const direct = new Set<string>();
+  for (const edge of edges.values()) {
+    if (edge.state !== "proven") continue;
+    if (edge.kind === "reads-model" || edge.kind === "writes-model" || edge.kind === "raw-sql" || (edge.kind === "uses-service" && services.get(edge.to)?.category === "database")) direct.add(edge.from);
+    else if (FOLLOWED.has(edge.kind)) (followed.get(edge.from) ?? followed.set(edge.from, []).get(edge.from))?.push(edge.to);
+  }
+  const reaching = new Map<string, boolean>();
+  const reachesDatabase = (start: string): boolean => {
+    const known = reaching.get(start);
+    if (known !== undefined) return known;
+    const seen = new Set([start]);
+    const queue = [start];
+    let found = false;
+    while (queue.length > 0 && !found) {
+      const current = queue.pop() as string;
+      found = direct.has(current);
+      for (const next of followed.get(current) ?? []) {
+        if (seen.has(next)) continue;
+        seen.add(next);
+        queue.push(next);
+      }
+    }
+    reaching.set(start, found);
+    return found;
+  };
+  for (const { owner, at, symbol, table, operation, detail, kept } of suspects) {
+    if (direct.has(owner) || (symbol && reachesDatabase(symbol))) continue;
+    if (!table && (kept?.kind === "class" || kept?.kind === "plain")) continue;
+    if (!table && kept?.kind === "package") {
+      usePackage(kept.pkg, owner, at, at.file, kept.name, at.name);
+      continue;
+    }
+    if (!table && reachesDatabase(owner)) continue;
+    if (table) addEdge(owner, table.id, operationKind(operation as string) === "read" ? "reads-model" : "writes-model", "unknown", at, at.file, operation);
+    addUnknown(at.file, owner, at, "dynamic-model-access", detail === "SQL text" ? "SQL text is handed to something the scan does not know" : detail.startsWith("the setting ") ? `${detail.replace("the", "The")} names a connection, and what uses it is not known` : `Possibly a database call: what ${detail} is could not be settled`);
+  }
+
   const symbols = [...infos.values()].flatMap((info) => [...info.symbols.values()]);
   // `export default function BlogPage` is declared as BlogPage, so entry points resolve through exports.
   const symbolForExport = (file: string, name: string) => resolveExport(file, name) ?? `${file}#${MODULE_SYMBOL}`;
   // Same for every route, whichever framework serves it.
   const declared = (entry: string) => {
     const hash = entry.lastIndexOf("#");
-    return symbolForExport(entry.slice(0, hash), entry.slice(hash + 1));
+    const file = entry.slice(0, hash);
+    const name = entry.slice(hash + 1);
+    const found = resolveExport(file, name);
+    // Without the code that answers, nothing can be said about the request.
+    if (!found && name !== MODULE_SYMBOL) unknowns.push({ file, owner: `${file}#${MODULE_SYMBOL}`, line: 1, reason: "shared-state", detail: `The code behind ${name} could not be found` });
+    return found ?? `${file}#${MODULE_SYMBOL}`;
   };
   for (const route of routes) {
     if (!route.framework.startsWith("next-")) continue; // Those already name their symbols.

@@ -7,9 +7,10 @@ const SPECIAL_FILES = /^(not-found|global-not-found|error|global-error|loading|t
 const PAGES_ENTRY_EXPORTS = ["default", "getServerSideProps", "getStaticProps", "getStaticPaths"];
 const PAGE_ENTRY_EXPORTS = ["default", "generateMetadata", "generateStaticParams", "generateViewport"];
 
-export function findAppDir(files: string[]): string | null {
+export function findAppDir(files: string[], isNext = true): string | null {
   for (const candidate of ["app", "src/app"]) {
-    if (files.some((f) => f.startsWith(`${candidate}/`))) return candidate;
+    // Many projects have an `app` folder. Without Next.js, only its own file names show what it is.
+    if (files.some((f) => f.startsWith(`${candidate}/`) && (isNext || /\/(page|layout)\.[jt]sx$|^(src\/)?app\/api\/.+\/route\.[jt]s$/.test(f)))) return candidate;
   }
   return null;
 }

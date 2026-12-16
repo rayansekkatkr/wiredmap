@@ -6,13 +6,15 @@ import { MODULE_SYMBOL } from "./trace.js";
 import { pythonServiceFor } from "./packages.js";
 import { annotation, childOf, children, descendants, dotted, parsePython, readArguments, readAssignment, readImport, readParameters, stringValue, unwrap, type Arguments, type Parameter } from "./pythonTree.js";
 import { groupRoutes, joinPath } from "./server.js";
-import { DATABASE_NAME, SHARED_STATE } from "./shared.js";
+import { DATABASE_HANDLE, DATABASE_NAME, isRegistry, REGISTRY_NOTE, SHARED_STATE } from "./shared.js";
 
 /** Standard library modules, so that a project file with the same name is not mistaken for them. */
 const STANDARD = new Set("abc argparse array ast asyncio base64 binascii bisect builtins calendar collections concurrent contextlib contextvars copy csv ctypes dataclasses datetime decimal difflib email enum errno fnmatch functools gc getpass glob gzip hashlib heapq hmac html http importlib inspect io ipaddress itertools json keyword logging math mimetypes multiprocessing numbers operator os pathlib pickle pkgutil platform pprint queue random re secrets select shlex shutil signal smtplib socket sqlite3 ssl stat statistics string struct subprocess sys tempfile textwrap threading time timeit tomllib traceback types typing unicodedata unittest urllib uuid warnings weakref xml zipfile zlib zoneinfo __future__".split(" "));
 
 const VERBS = new Map([["get", "GET"], ["post", "POST"], ["put", "PUT"], ["patch", "PATCH"], ["delete", "DELETE"], ["head", "HEAD"], ["options", "OPTIONS"], ["trace", "TRACE"], ["websocket", "WS"]]);
 const HTTP_CLIENTS = /^(requests|httpx|aiohttp|urllib3|urllib\.request)(\.|$)/;
+/** Libraries whose records save and delete themselves. */
+const RECORD_PACKAGE = /^(beanie|odmantic|mongoengine|tortoise|peewee|ormar|redis_om|aredis_om|piccolo|gino)(\.|$)/;
 const SESSION_PACKAGE = /^(sqlalchemy|sqlmodel)(\.|$)/;
 const SESSION_NAMES = /^(Session|AsyncSession|scoped_session|async_scoped_session|sessionmaker|async_sessionmaker|Connection|AsyncConnection)$/;
 /** What FastAPI and Starlette put on an app themselves. Any other attribute is the project's own. */
@@ -30,6 +32,7 @@ interface ClassNode {
   file: PythonFile;
   node: SyntaxNode;
   bases: SyntaxNode[];
+  decorators: SyntaxNode[];
   options: Map<string, SyntaxNode>;
   methods: Map<string, FunctionNode>;
   /** Class attributes, such as `name: str = "x"`. */
@@ -219,13 +222,13 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
     return { id, name, file, node, parameters: readParameters(childOf(node, "ParamList"), file.text), ...(returns ? { returns } : {}), body, decorators, ...(owner ? { owner } : {}) };
   }
 
-  function readClass(file: PythonFile, node: SyntaxNode): ClassNode | null {
+  function readClass(file: PythonFile, node: SyntaxNode, decorators: SyntaxNode[]): ClassNode | null {
     const nameNode = childOf(node, "VariableName");
     const body = childOf(node, "Body");
     if (!nameNode || !body) return null;
     const name = word(file, nameNode);
     const args = readArguments(childOf(node, "ArgList"), file.text);
-    const found: ClassNode = { id: addSymbol(file, name, lineOf(file, nameNode)), name, file, node, bases: args.positional, options: args.named, methods: new Map(), fields: new Map() };
+    const found: ClassNode = { id: addSymbol(file, name, lineOf(file, nameNode)), name, file, node, bases: args.positional, decorators, options: args.named, methods: new Map(), fields: new Map() };
     const read = (statements: SyntaxNode[]) => {
       for (const statement of statements) {
         const definition = statement.name === "DecoratedStatement" ? childOf(statement, "FunctionDefinition") : statement.name === "FunctionDefinition" ? statement : undefined;
@@ -261,7 +264,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
           const definition = statement.name === "DecoratedStatement" ? childOf(statement, "FunctionDefinition", "ClassDefinition") : statement;
           const decorators = children(statement).filter((child) => child.name === "Decorator");
           const fn = definition?.name === "FunctionDefinition" ? readFunction(file, definition, decorators) : null;
-          const item = definition?.name === "ClassDefinition" ? readClass(file, definition) : null;
+          const item = definition?.name === "ClassDefinition" ? readClass(file, definition, decorators) : null;
           // `@overload` and fallbacks in `except ImportError` repeat a name: the first one with a body wins.
           if (fn && !file.functions.has(fn.name)) file.functions.set(fn.name, fn);
           if (item && !file.classes.has(item.name)) file.classes.set(item.name, item);
@@ -493,16 +496,24 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
 
   /** Package classes anywhere above a class, such as `pydantic.BaseModel`. */
   const packageBases = (id: string): { pkg: string; name: string }[] =>
-    lineage(id).flatMap((item) =>
-      item.bases.flatMap((base) => {
+    lineage(id).flatMap((item) => [
+      // `@as_declarative()` makes the class below it a parent of tables, and `@registry.mapped` a table.
+      ...item.decorators.flatMap((decorator) => {
+        const hit = resolveNames(fileScope(item.file), decoratorNames(item.file, decorator));
+        const name = decoratorNames(item.file, decorator).at(-1) ?? "";
+        if (hit?.kind === "package" && SESSION_PACKAGE.test(hit.pkg) && name === "as_declarative") return [{ pkg: hit.pkg, name: "declarative_base" }];
+        const made = hit?.kind === "symbol" && /^mapped/.test(name) ? typeOf(fileScope(homeOf(hit.id)), valueOf(hit.id)?.value) : null;
+        return made?.kind === "package" && SESSION_PACKAGE.test(made.pkg) ? [{ pkg: made.pkg, name: "declarative_base" }] : [];
+      }),
+      ...item.bases.flatMap((base) => {
         const target = base.name === "MemberExpression" && childOf(base, "Subscript", "[") ? (base.firstChild as SyntaxNode) : base;
         const hit = resolveNames(fileScope(item.file), dotted(target, item.file.text).names);
         if (hit?.kind === "package") return [{ pkg: hit.pkg, name: hit.rest.at(-1) ?? hit.name ?? "" }];
         // `Base = declarative_base()` is a class too, though it is written as a value.
         const made = hit?.kind === "symbol" ? typeOf(fileScope(homeOf(hit.id)), valueOf(hit.id)?.value) : null;
         return made?.kind === "package" ? [{ pkg: made.pkg, name: made.name }] : [];
-      })
-    );
+      }),
+    ]);
 
   const isPydantic = (id: string) => packageBases(id).some((base) => (/^pydantic/.test(base.pkg) && base.name === "BaseModel") || (base.pkg.startsWith("sqlmodel") && base.name === "SQLModel"));
   const isSettings = (id: string) => packageBases(id).some((base) => /^pydantic/.test(base.pkg) && base.name === "BaseSettings");
@@ -523,7 +534,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
         const isAbstract = item.fields.get("__abstract__")?.value !== undefined;
         const declarative = bases.some((base) => SESSION_PACKAGE.test(base.pkg) && /^(DeclarativeBase|DeclarativeBaseNoMeta|declarative_base|automap_base)$/.test(base.name));
         // The class that extends `DeclarativeBase` itself is the shared parent, not a table.
-        const isParent = item.bases.some((base) => {
+        const isParent = item.decorators.some((decorator) => decoratorNames(file, decorator).at(-1) === "as_declarative") || item.bases.some((base) => {
           const hit = resolveNames(fileScope(file), dotted(base, file.text).names);
           return hit?.kind === "package" && /^DeclarativeBase/.test(hit.rest.at(-1) ?? hit.name ?? "");
         });
@@ -558,7 +569,12 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
     const index = value.name === "MemberExpression" ? childOf(value, "Subscript") : undefined;
     if (index) {
       const outer = dotted(value.firstChild as SyntaxNode, scope.file.text).names.at(-1) ?? "";
-      const first = children(index).find((child) => !["[", "]", ","].includes(child.name));
+      const parts = children(index).filter((child) => !["[", "]", ",", "None", "Comment"].includes(child.name));
+      const first = parts[0];
+      if (outer === "Union") {
+        const types = parts.map((part) => typeOfAnnotation(scope, part, depth + 1));
+        return types.length === 1 || (types.length > 1 && types.every(isSession)) ? (types[0] ?? null) : null;
+      }
       if (/^(Annotated|Optional|Type|type|Generator|AsyncGenerator|Iterator|AsyncIterator|Iterable|AsyncIterable|Awaitable)$/.test(outer)) return typeOfAnnotation(scope, first, depth + 1);
       return typeOfAnnotation(scope, value.firstChild as SyntaxNode, depth + 1);
     }
@@ -579,7 +595,25 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
     return alias?.value ? typeOfAnnotation(fileScope(homeOf(hit.id)), alias.value, depth + 1) : null;
   }
 
+  const functionTypes = new Map<string, Type | null>();
+  const readingFunctions = new Set<string>();
+  /**
+   * Functions that return each other's results would be read again and again without this memory.
+   * One met inside its own reading gives nothing new, so it stops there.
+   */
   function typeOfFunction(fn: FunctionNode, depth: number): Type | null {
+    const known = functionTypes.get(fn.id);
+    if (known !== undefined) return known;
+    if (readingFunctions.has(fn.id) || readingFunctions.size > 60) return null;
+    readingFunctions.add(fn.id);
+    const type = readFunctionType(fn, depth > 12 ? 12 : depth);
+    readingFunctions.delete(fn.id);
+    // What was found inside a cycle can be incomplete, so a miss is only kept once the outer function is done.
+    if (type || readingFunctions.size === 0 || sharedValuesKnown) functionTypes.set(fn.id, type);
+    return type;
+  }
+
+  function readFunctionType(fn: FunctionNode, depth: number): Type | null {
     const annotated = typeOfAnnotation(functionScope(fn), fn.returns, depth + 1);
     if (annotated) return annotated;
     const scope = functionScope(fn);
@@ -648,22 +682,88 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
     return args.positional[0] ?? args.named.get("dependency") ?? null;
   }
 
+  /** Values given after the declaration: `db.client = connect()`, `Database.pool = ...`, or `global client; client = ...`. */
+  const givenLater = new Map<string, { scope: Scope; value: SyntaxNode }[]>();
+  function findLaterValues(places: { scope: Scope; nodes: SyntaxNode[] }[]) {
+    for (const { scope, nodes } of places) {
+      for (const statement of nodes.flatMap((node) => descendants(node, "AssignStatement"))) {
+        const assignment = readAssignment(statement);
+        assignment.targets.forEach((target, index) => {
+          const value = assignment.values.length === assignment.targets.length ? assignment.values[index] : assignment.values[0];
+          const { base, names } = dotted(target, scope.file.text);
+          if (!value || value.name === "None" || base.name !== "VariableName") return;
+          const key = names.length === 1 ? (inFunction(target) && !lookupLocal(scope, names[0] as string) && scope.file.values.has(names[0] as string) ? `${scope.file.path}#${names[0]}` : null) : holderOf(scope, names);
+          if (key) givenLater.set(key, [...(givenLater.get(key) ?? []), { scope, value }]);
+        });
+      }
+    }
+  }
+  const inFunction = (node: SyntaxNode) => {
+    let around: SyntaxNode | null = node.parent;
+    while (around && around.name !== "FunctionDefinition") around = around.parent;
+    return around !== null;
+  };
+  /** Where `a.b` is kept: on a class when `a` is one of its objects, or on the name itself. */
+  function holderOf(scope: Scope, names: string[]): string | null {
+    const hit = resolveNames(scope, names);
+    if (hit?.kind !== "symbol") return null;
+    if (hit.rest.length === 0) return hit.id;
+    if (hit.rest.length > 1) return null;
+    if (classOf(hit.id)) return `${hit.id}.${hit.rest[0]}`;
+    const type = typeOf(fileScope(homeOf(hit.id)), valueOf(hit.id)?.value);
+    return type?.kind === "instance" ? `${type.id}.${hit.rest[0]}` : `${hit.id}.${hit.rest[0]}`;
+  }
+  const laterType = (key: string, depth: number): Type | null => {
+    if (depth > 24) return null;
+    const types = (givenLater.get(key) ?? []).map(({ scope, value }) => typeOf(scope, value, depth + 2)).filter((type) => type !== null);
+    return types[0] ?? null;
+  };
+
+  /** Every `self.name = value` of a class, read once. */
+  const ownAttributes = new Map<string, Map<string, { scope: Scope; assignment: ReturnType<typeof readAssignment> }[]>>();
+  function attributesOf(item: ClassNode) {
+    const known = ownAttributes.get(item.id);
+    if (known) return known;
+    const found = new Map<string, { scope: Scope; assignment: ReturnType<typeof readAssignment> }[]>();
+    for (const method of item.methods.values()) {
+      const self = method.parameters[0]?.name;
+      for (const statement of descendants(method.body, "AssignStatement")) {
+        const assignment = readAssignment(statement);
+        const names = assignment.targets.length === 1 ? dotted(assignment.targets[0] as SyntaxNode, item.file.text).names : [];
+        if (names.length !== 2 || names[0] !== self) continue;
+        (found.get(names[1] as string) ?? found.set(names[1] as string, []).get(names[1] as string))?.push({ scope: functionScope(method), assignment });
+      }
+    }
+    ownAttributes.set(item.id, found);
+    return found;
+  }
+
+  const attributeTypes = new Map<string, Type | null>();
+  const readingAttributes = new Set<string>();
   function attributeType(owner: ClassNode, name: string, depth: number): Type | null {
+    const key = `${owner.id}.${name}`;
+    const known = attributeTypes.get(key);
+    if (known !== undefined) return known;
+    if (readingAttributes.has(key)) return null;
+    readingAttributes.add(key);
+    const type = readAttributeType(owner, name, Math.min(depth, 12));
+    readingAttributes.delete(key);
+    if (sharedValuesKnown && (type || readingAttributes.size === 0)) attributeTypes.set(key, type);
+    return type;
+  }
+
+  function readAttributeType(owner: ClassNode, name: string, depth: number): Type | null {
     for (const item of lineage(owner.id)) {
       const field = item.fields.get(name);
-      if (field) return typeOfAnnotation(fileScope(item.file), field.type, depth + 1) ?? typeOf(fileScope(item.file), field.value, depth + 1);
+      if (field) return typeOfAnnotation(fileScope(item.file), field.type, depth + 1) ?? typeOf(fileScope(item.file), field.value, depth + 1) ?? laterType(`${item.id}.${name}`, depth);
       const property = item.methods.get(name);
       if (property) return property.decorators.some((decorator) => /property$/.test(decoratorNames(item.file, decorator).at(-1) ?? "")) ? typeOfFunction(property, depth + 1) : null;
-      for (const method of item.methods.values()) {
-        const scope = functionScope(method);
-        const self = method.parameters[0]?.name;
-        for (const statement of descendants(method.body, "AssignStatement")) {
-          const assignment = readAssignment(statement);
-          if (assignment.targets.length !== 1 || dotted(assignment.targets[0] as SyntaxNode, item.file.text).names.join(".") !== `${self}.${name}`) continue;
-          const type = typeOfAnnotation(scope, assignment.type, depth + 1) ?? typeOf(scope, assignment.values[0], depth + 1);
-          if (type) return type;
-        }
+      for (const { scope, assignment } of attributesOf(item).get(name) ?? []) {
+        const type = typeOfAnnotation(scope, assignment.type, depth + 1) ?? typeOf(scope, assignment.values[0], depth + 1);
+        if (type) return type;
       }
+      const later = laterType(`${item.id}.${name}`, depth);
+      if (later) return later;
     }
     return null;
   }
@@ -695,15 +795,30 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   /** The type of a single name, without looking at what hangs off it. */
   function typeOfRoot(scope: Scope, name: string): Type | null {
     const local = lookupLocal(scope, name);
-    if (local) return local.kind === "opaque" || local.kind === "import" ? null : typeOfLocal(local, 1);
+    if (local) {
+      if (local.kind === "opaque" || local.kind === "import" || readingLocals.has(local)) return null;
+      readingLocals.add(local);
+      const type = typeOfLocal(local, 1);
+      readingLocals.delete(local);
+      return type;
+    }
     const key = `${scope.file.path}#${name}`;
     const cached = rootTypes.get(key);
     if (cached !== undefined) return cached;
-    const hit = nameInFile(scope.file.path, name);
-    const held = hit?.kind === "symbol" ? valueOf(hit.id) : undefined;
-    const type = held && hit?.kind === "symbol" ? (typeOfAnnotation(fileScope(homeOf(hit.id)), held.type) ?? typeOf(fileScope(homeOf(hit.id)), held.value, 1)) : null;
+    if (readingRoots.has(key)) return null;
+    readingRoots.add(key);
+    const type = readRootType(scope, name);
+    readingRoots.delete(key);
     if (sharedValuesKnown) rootTypes.set(key, type);
     return type;
+  }
+  const readingRoots = new Set<string>();
+  const readingLocals = new Set<Local>();
+
+  function readRootType(scope: Scope, name: string): Type | null {
+    const hit = nameInFile(scope.file.path, name);
+    const held = hit?.kind === "symbol" ? valueOf(hit.id) : undefined;
+    return held && hit?.kind === "symbol" ? (typeOfAnnotation(fileScope(homeOf(hit.id)), held.type) ?? typeOf(fileScope(homeOf(hit.id)), held.value, 1)) : null;
   }
   /** Types of top-level names, kept once everything they can depend on has been read. */
   const rootTypes = new Map<string, Type | null>();
@@ -816,9 +931,21 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
       rest = hit.rest;
     } else if (hit?.kind === "symbol") {
       const held = valueOf(hit.id);
-      if (!held) return null;
-      type = typeOfAnnotation(fileScope(homeOf(hit.id)), held.type, depth + 1) ?? typeOf(fileScope(homeOf(hit.id)), held.value, depth + 1);
-      rest = hit.rest;
+      const owner = classOf(hit.id);
+      if (owner && hit.rest[0] && !methodOf(owner.id, hit.rest[0])) {
+        // `Database.client`, kept on the class itself.
+        type = attributeType(owner, hit.rest[0], depth + 1);
+        rest = hit.rest.slice(1);
+      } else if (!held) {
+        return null;
+      } else {
+        type = typeOfAnnotation(fileScope(homeOf(hit.id)), held.type, depth + 1) ?? typeOf(fileScope(homeOf(hit.id)), held.value, depth + 1) ?? laterType(hit.id, depth);
+        rest = hit.rest;
+        if (!type && rest[0]) {
+          type = laterType(`${hit.id}.${rest[0]}`, depth);
+          rest = rest.slice(1);
+        }
+      }
     } else if (hit?.kind === "package") {
       return { kind: "package", pkg: hit.pkg, name: hit.rest.at(-1) ?? hit.name ?? "" };
     }
@@ -937,6 +1064,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   }
   const routers = new Map<string, RouterInfo>();
   const passed = new Map<string, string>();
+  const routerAt = new Map<string, string>();
   const regionNames = new Map<string, number>();
 
   function addRegion(scope: Scope, name: string, nodes: SyntaxNode[], parameters?: Parameter[]): string {
@@ -991,7 +1119,12 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
     if (value.name !== "CallExpression") return null;
     const made = routerClass(scope, value.firstChild as SyntaxNode);
     if (!made) return null;
+    // `users_router = r = APIRouter()` gives one router two names.
+    const place = keyOf(scope.file, value);
+    const known = routerAt.get(place);
+    if (known) return known;
     if (routers.has(key)) return key;
+    routerAt.set(place, key);
     const args = readArguments(childOf(value, "ArgList"), scope.file.text);
     const prefix = args.named.get("prefix");
     const router: RouterInfo = { key, isApp: /^(FastAPI|Starlette)$/.test(made), prefix: prefix ? constString(scope, prefix) : "", around: [], events: [] };
@@ -1267,6 +1400,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
     const key = `${from}|${to}|${kind}|${state}|${detail ?? ""}`;
     if (!edges.has(key)) edges.set(key, { from, to, kind, state, evidence: { file: file.path, line: lineOf(file, node) }, ...(detail ? { detail } : {}) });
   }
+  const suspects: { file: PythonFile; owner: string; node: SyntaxNode; symbol: string | null; detail: string }[] = [];
   const noted = new Set<string>();
   function addUnknown(file: PythonFile, owner: string, node: SyntaxNode, reason: UnknownReason, detail?: string) {
     const line = lineOf(file, node);
@@ -1279,6 +1413,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   function usePackage(file: PythonFile, owner: string, node: SyntaxNode, pkg: string, name: string | null, shown: string | null = name) {
     // `session.get(User, id)` is already a link to the table. Opening the session is what links to the library.
     if (tables.size > 0 && shown !== name && isSession({ kind: "package", pkg, name: name ?? "" })) return;
+    if (isRegistry(pkg)) addUnknown(file, owner, node, "shared-state", REGISTRY_NOTE(pkg));
     const service = pythonServiceFor(pkg, name ?? undefined);
     if (service) {
       services.set(service.id, { id: service.id, pkg, label: service.label, category: service.category });
@@ -1322,6 +1457,12 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
         }
         case "CallExpression":
           readCall(node);
+          return;
+        case "String":
+        case "FormatString":
+        case "ContinuedString":
+          if (SQL_TEXT.test(word(file, node).replace(/^[a-zA-Z]*["']+/, "")) && node.parent?.name === "ArgList") suspects.push({ file, owner, node, symbol: null, detail: "SQL text" });
+          for (const child of children(node)) visit(child);
           return;
         case "MemberExpression":
         case "VariableName":
@@ -1405,14 +1546,23 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
         if (item) {
           // `User.email` in a query names a column, so it adds nothing to the link to the table.
           const method = methodOf(item.id, member);
+          const kept = method ? null : attributeType(item, member, 0);
+          if (kept?.kind === "package" && (usage === "calls" || further.length > 0)) usePackage(file, owner, at, kept.pkg, kept.name, names.at(-1));
+          else if (kept?.kind === "instance" && further.length > 0) followFurther(kept.id, further, at, usage);
           if (method) addEdge(owner, method.id, usage, "proven", file, at, member);
           else if (!tables.has(item.id)) addEdge(owner, item.id, "references", "proven", file, node, item.name);
           return;
         }
-        const type = typeOf(fileScope(homeOf(hit.id)), valueOf(hit.id)?.value) ?? typeOfAnnotation(fileScope(homeOf(hit.id)), valueOf(hit.id)?.type);
+        const type = typeOf(fileScope(homeOf(hit.id)), valueOf(hit.id)?.value) ?? typeOfAnnotation(fileScope(homeOf(hit.id)), valueOf(hit.id)?.type) ?? laterType(hit.id, 0);
         if (type?.kind === "instance" && linkMember(type.id, member, at, further.length === 0 ? usage : "references", hit.id)) {
           if (further.length > 0) followFurther(type.id, [member, ...further], at, usage);
           return;
+        }
+        if (type?.kind === "instance" && further.length > 0) followFurther(type.id, [member, ...further], at, usage);
+        else if (type?.kind === "package" && usage === "calls" && givenLater.has(hit.id)) usePackage(file, owner, at, type.pkg, type.name, names.at(-1));
+        else if (!type && usage === "calls") {
+          const kept = laterType(`${hit.id}.${member}`, 0);
+          if (kept?.kind === "package") usePackage(file, owner, at, kept.pkg, kept.name, names.at(-1));
         }
         addEdge(owner, hit.id, usage, "proven", file, node, shortName(hit.id));
         return;
@@ -1457,6 +1607,12 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
       const field = lineage(classId).map((item) => item.fields.get(name)).find((item) => item !== undefined);
       if (field && isSettings(classId)) {
         addEdge(owner, `env:${name.toUpperCase()}`, "reads-env", "proven", file, node, name);
+        return true;
+      }
+      // `student.create()`, where Student extends a Beanie document, comes from the library.
+      const record = field || usage !== "calls" || /^(dict|json|copy|model_\w+|to_json|to_mongo)$/.test(name) ? undefined : packageBases(classId).find((parent) => RECORD_PACKAGE.test(parent.pkg));
+      if (record) {
+        usePackage(file, owner, node, record.pkg, record.name, name);
         return true;
       }
       return false;
@@ -1525,6 +1681,12 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
 
       if (method && DATABASE_CALLS.test(method) && hit?.kind !== "package" && hit?.kind !== "unresolved" && !(hit?.kind === "symbol" && hit.rest.length < 2) && !sharedName(scope, names) && !typeOf(scope, callee.firstChild as SyntaxNode) && !isCollection(callee.firstChild as SyntaxNode)) {
         addUnknown(file, owner, call, "dynamic-model-access", `Possibly a database call: what ${names.length > 1 ? names.slice(0, -1).join(".") : "this object"} is could not be settled`);
+      }
+
+      // A last check, for code that looks like it reaches a database through something not identified.
+      const handle = method ? [...(callee.name === "MemberExpression" ? word(file, callee.firstChild as SyntaxNode).match(/[A-Za-z_]\w*/g) ?? [] : [])].find((name) => DATABASE_HANDLE.test(name) || PYTHON_HANDLE.test(name)) : undefined;
+      if (handle && hit?.kind !== "package" && hit?.kind !== "unresolved" && !typeOf(scope, callee.firstChild as SyntaxNode) && !isCollection(callee.firstChild as SyntaxNode)) {
+        suspects.push({ file, owner, node: call, symbol: hit?.kind === "symbol" ? hit.id : null, detail: handle });
       }
 
       // Requests to other hosts.
@@ -1600,8 +1762,10 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   function readSignature(scope: Scope, owner: string, parameters: Parameter[], isHandler: boolean) {
     const { file } = scope;
     for (const parameter of parameters) {
-      const provider = dependency(scope, parameter.value);
+      const provider = dependency(scope, parameter.value) ?? (parameter.type ? descendants(unwrap(parameter.type), "CallExpression").map((call) => dependency(scope, call)).find((found) => found !== null) : undefined) ?? null;
       const provided = provider ? resolveNames(scope, dotted(provider, file.text).names) : null;
+      // `Depends(current_user)`, where `current_user` is built or received by the function around.
+      if (provider && (provided?.kind === "local" || (provided === null && unwrap(provider).name !== "LambdaExpression"))) addUnknown(file, owner, provider, "injected-dependency", `What ${word(file, provider).slice(0, 40)} provides could not be settled`);
       const service = provided?.kind === "symbol" ? classOf(provided.id) : undefined;
       if (service && provider && onlyMembers(file, parameter.node, parameter.name)) linkConstructor(owner, service, file, provider);
       else if (parameter.value) walk(scope, owner, [parameter.value]);
@@ -1623,11 +1787,28 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
     }
   }
 
+  /** True for `SessionDep`, when it stands for `Annotated[Session, Depends(...)]`. */
+  const aliasOf = (file: PythonFile, type: SyntaxNode | undefined): boolean => {
+    const hit = type ? resolveNames(fileScope(file), dotted(unwrap(type), file.text).names) : null;
+    const held = hit?.kind === "symbol" && hit.rest.length === 0 ? valueOf(hit.id)?.value : undefined;
+    return held !== undefined && descendants(held, "CallExpression").some((call) => /(^|\.)(Depends|Security)$/.test(word(homeOf((hit as { id: string }).id), call.firstChild as SyntaxNode)));
+  };
+
+  /** A method with nothing of its own: `raise NotImplementedError`, or `...` below `@abstractmethod` or in a `Protocol`. */
+  const isAbstract = (method: FunctionNode, owner: ClassNode): boolean => {
+    const statements = children(method.body).filter((node) => node.name !== ":" && node.name !== "Comment" && !(node.name === "ExpressionStatement" && node.firstChild?.name === "String"));
+    if (statements.length !== 1) return statements.length === 0;
+    const text = word(method.file, statements[0] as SyntaxNode);
+    return /^raise\s+NotImplementedError/.test(text) || (/^(\.\.\.|pass)$/.test(text) && (packageBases(owner.id).some((base) => base.name === "Protocol") || method.decorators.some((decorator) => /abstract/.test(decoratorNames(method.file, decorator).at(-1) ?? ""))));
+  };
+
   findTables();
   const functions = everyFunction();
   const places = everyPlace(functions);
   findSharedValues(places);
+  findLaterValues(places);
   sharedValuesKnown = true;
+  functionTypes.clear();
   const calls = everyCall(places);
   if (tables.size > 0) findSessionParameters(calls);
   discoverRoutes(functions, calls);
@@ -1648,6 +1829,16 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
         for (const decorator of method.decorators) walk(scope, method.id, [decorator]);
         readSignature(functionScope(method), method.id, method.parameters, handlers.has(method.id));
         walk(functionScope(method), method.id, [method.body]);
+        // `@controller(router) class Users: session = Depends(get_session)` asks for it on every request.
+        if (handlers.has(method.id)) {
+          for (const parent of lineage(item.id)) {
+            const shared = [...parent.fields].filter(([, field]) => dependency(fileScope(parent.file), field.value) !== null || (field.type && descendants(field.type, "CallExpression").length > 0) || aliasOf(parent.file, field.type));
+            for (const [name, field] of shared) {
+              readSignature(fileScope(parent.file), method.id, [{ name, node: field.node, ...(field.type ? { type: field.type } : {}), ...(field.value ? { value: field.value } : {}) }], true);
+            }
+          }
+        }
+        if (isAbstract(method, item)) addUnknown(file, method.id, method.node, "injected-dependency", `${item.name}.${method.name} is filled in by another class, and which one runs is decided at runtime`);
         const nameNode = childOf(method.node, "VariableName") as SyntaxNode;
         addEdge(item.id, method.id, "references", "proven", file, nameNode, method.name);
         // A method runs on an object that was built first.
@@ -1681,6 +1872,36 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
     walk(scope, owner, nodes);
   }
 
+  // It only matters where no database was found.
+  const direct = new Set<string>();
+  const followed = new Map<string, string[]>();
+  for (const edge of edges.values()) {
+    if (edge.state !== "proven") continue;
+    if (["reads-model", "writes-model", "raw-sql"].includes(edge.kind) || (edge.kind === "uses-service" && services.get(edge.to)?.category === "database")) direct.add(edge.from);
+    else if (edge.kind !== "reads-env" && edge.to.includes("#")) (followed.get(edge.from) ?? followed.set(edge.from, []).get(edge.from))?.push(edge.to);
+  }
+  const reaches = (start: string) => {
+    const seen = new Set([start]);
+    const queue = [start];
+    while (queue.length > 0) {
+      const current = queue.pop() as string;
+      if (direct.has(current)) return true;
+      for (const next of followed.get(current) ?? []) {
+        if (seen.has(next)) continue;
+        seen.add(next);
+        queue.push(next);
+      }
+    }
+    return false;
+  };
+  const checked = new Map<string, boolean>();
+  for (const { file, owner, node, symbol, detail } of suspects) {
+    const known = checked.get(owner) ?? reaches(owner);
+    checked.set(owner, known);
+    if (known || (symbol && classOf(symbol))) continue;
+    addUnknown(file, owner, node, "dynamic-model-access", detail === "SQL text" ? "SQL text is handed to something the scan does not know" : `Possibly a database call: what ${detail} is could not be settled`);
+  }
+
   if (unnamed > 0) limits.push(`${unnamed} Python route(s) with an address computed at runtime are not shown.`);
   if (unplaced > 0) limits.push(`${unplaced} Python function(s) look like routes but are not shown: what they are registered on could not be read.`);
   if (defaultsUsed.size > 0) limits.push(`Addresses that use ${[...defaultsUsed].sort().join(", ")} show the default value in the code. An environment variable can change it.`);
@@ -1705,6 +1926,10 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   };
 }
 
+/** A query written out as text. */
+const SQL_TEXT = /^\s*(select\s[\s\S]+\sfrom\s|insert\s+into\s|update\s+[\w"`.]+\s+set\s|delete\s+from\s|create\s+table\s)/i;
+/** More names Python projects give a database, or the functions that write to it. */
+const PYTHON_HANDLE = /^((async_)?session|crud|crud_\w+|\w+_crud|cur)$/;
 const PART = new Set(["{", "}", "FormatConversion", "FormatSpec", "Comment"]);
 
 /** The role of a Python file, from its name and folder. */

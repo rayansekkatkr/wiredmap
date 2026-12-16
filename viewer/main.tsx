@@ -2,9 +2,10 @@ import dagre from "@dagrejs/dagre";
 import { Background, BackgroundVariant, BaseEdge, Controls, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge as FlowEdge, type EdgeProps, type Node as FlowNode, type NodeProps } from "@xyflow/react";
 import { StrictMode, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { unpackGraph, type PackedGraph } from "../src/pack";
 import type { Edge, Evidence, Explanations, FileNode, Flow, FlowStep, Graph, Layer, ModuleNode, RouteNode } from "../src/types";
 
-const graph = JSON.parse(document.getElementById("wiredmap-graph")?.textContent ?? "{}") as Graph;
+const graph = unpackGraph(JSON.parse(document.getElementById("wiredmap-graph")?.textContent ?? "{}") as PackedGraph);
 const explanations = JSON.parse(document.getElementById("wiredmap-explanations")?.textContent ?? "{}") as Explanations;
 
 const fileByPath = new Map(graph.files.map((file) => [file.path, file]));
@@ -655,6 +656,8 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
   const ordered = [...flow.links].sort((a, b) => (a.evidence.file === b.evidence.file ? a.evidence.line - b.evidence.line : 0));
   const stepLabel = (id: string) => flow.steps.find((step) => step.id === id)?.label ?? id;
   const touchesDatabase = flow.touches.models.length > 0 || flow.touches.rawSql || graph.services.some((service) => service.category === "database" && flow.touches.services.includes(service.label));
+  const databases = new Set(graph.services.filter((service) => service.category === "database").map((service) => service.label));
+  const aroundDatabase = flow.around.some((item) => item.models.length > 0 || item.rawSql || item.services.some((label) => databases.has(label)));
   const around = flow.around
     .map((item) => ({ ...item, reaches: [...item.models.map((model) => `the ${model} table`), ...(item.rawSql ? ["raw SQL"] : []), ...item.services] }))
     .filter((item) => item.reaches.length > 0 || item.hasUnknowns);
@@ -665,6 +668,7 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
           {shownLabel(flow)}
           <LegacyTag route={route} />
         </h2>
+        {flow.allSteps ? <p className="kicker">This request can go through {flow.allSteps.toLocaleString("en")} functions. The shortest way to each table and service is shown.</p> : null}
         {route?.prefixUnknown ? <p className="kicker">The start of this address could not be read, so the real one may be longer.</p> : null}
         {route?.groups.length ? <p className="kicker">Sits in the folder group ({route.groups.join(", ")}). Next.js still serves this address.</p> : null}
       </div>
@@ -689,7 +693,7 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
           ))}
           {flow.databaseFreeConfirmed ? <li>No known database library is reached on this path, and nothing on it was left unknown.</li> : null}
           {!touchesDatabase && flow.unknowns.length > 0 ? <li>No database access found, but part of this path could not be analysed.</li> : null}
-          {!touchesDatabase && !flow.databaseFreeConfirmed && flow.unknowns.length === 0 ? <li>No database access found in its own code, but something that runs around it uses one.</li> : null}
+          {!touchesDatabase && !flow.databaseFreeConfirmed && flow.unknowns.length === 0 ? <li>No database access found in its own code. {aroundDatabase ? "Something that runs around it uses one." : "What runs around it could not be read in full."}</li> : null}
         </ul>
       </Section>
       {around.length > 0 ? (
@@ -708,6 +712,7 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
       ) : null}
       {flow.links.length > 0 ? (
         <Section title="Evidence for each link">
+          <p className="kicker">Every way the code can go. One side of a condition may not run, and calls made together have no order.</p>
           <ul className="facts">
             {ordered.map((link) => (
               <li key={`${link.from}${link.to}${link.kind}${link.detail ?? ""}`}>

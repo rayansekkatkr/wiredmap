@@ -32,17 +32,29 @@ Saying "safe" or "unused" by default would claim more than static analysis knows
 
 `req.app.locals.db.find()` or `request.app.state.db.find()` names no database, so a missing link there looks exactly like no link. The scanner looks for where that name is set. When every assignment leads to the same library, the link is proven. Otherwise the path is marked unknown. The same goes for a method that hardly anything but a database has, such as `findOne` or `fetchrow`, on a value the caller decides.
 
+## Code registered elsewhere is not absent
+
+`passport.authenticate("local")` runs a strategy declared in another file, and `Container.get("users")` returns an object built somewhere else. Nothing in the route shows what they reach. Packages that work this way are listed, and a path through one is marked unknown. The same goes for an import whose name cannot be found in the file it points to, for SQL handed to a function the scan does not know, and for a method left to a subclass.
+
 ## An incomplete address is not shared
 
 Two routers can both hold `/{id}` while the start of their addresses is computed at runtime. Merging them would drop a route, so each keeps its own entry, shown as `…/{id}` with its file. A request cannot be proven to reach an address whose start is missing.
 
 ## Explanations are tied to a file hash
 
-When a file changes, its old explanation is dropped instead of quietly becoming wrong, and the agent only rereads what changed. Groups and requests carry a hash of all the files behind them, for the same reason. Text about a deleted file is dropped with a message rather than refused, so deleting a file never blocks the map.
+When a file changes, its old explanation is dropped instead of quietly becoming wrong, and the agent only rereads what changed. Groups and requests carry a hash of all the files behind them, for the same reason. The guards, middleware and layouts around a request count as files behind it. The overview follows the list of pages, routes, tables and services instead, because hashing every file would ask for a new one after each typo. Text about a deleted file is dropped with a message rather than refused, so deleting a file never blocks the map.
 
 ## Reduce the drawing, and say so
 
 Drawing every connection makes an unreadable graph past a few blocks. Views cap the blocks, show neighbours as whole groups, and keep the strongest wires. The legend states how many connections were left out, and the full list stays in the details panel.
+
+## A very long request shows the shortest way
+
+In a few large projects, one request can go through thousands of functions. Listing them all made maps of 200 MB that nobody could read. Past a limit, the map shows the shortest way to each table and service, and states how many functions there are. What the request reaches is still computed on the whole path.
+
+## npm has a README of its own
+
+The README on GitHub uses alerts, diagrams and images for two themes, which npm does not render. npm also records the README it finds before it packs the files, so swapping files during packing does not change what the site shows. The release script publishes from a folder of its own instead.
 
 ## The report cannot phone home
 

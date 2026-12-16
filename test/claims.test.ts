@@ -50,7 +50,7 @@ describe("a path is never called database-free when it is not", () => {
     expect(flow("GET /api/typed").unknowns).toEqual([]);
   });
   it("notes a client passed to a parameter it cannot follow", () => {
-    expect(flow("GET /api/untyped").unknowns.map((note) => note.reason)).toEqual(["client-passed"]);
+    expect(flow("GET /api/untyped").unknowns.map((note) => note.reason)).toContain("client-passed");
     expect(flow("GET /api/untyped").databaseFreeConfirmed).toBe(false);
   });
   it("notes a package from the same monorepo, whose code it cannot see", () => {

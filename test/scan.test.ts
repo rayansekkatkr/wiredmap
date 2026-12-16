@@ -226,6 +226,31 @@ describe("explanations", () => {
     expect(report.notInScan).toEqual(["lib/made-up.ts"]);
     expect(report.clean.files["lib/made-up.ts"]).toBeUndefined();
   });
+  it("drops the text of a request when a guard around it changes", () => {
+    const { graph: nest } = scanProject(join(import.meta.dirname, "fixtures/nest-app"));
+    const flow = nest.flows.find((item) => item.around.some((around) => !item.steps.some((step) => step.file === around.file)));
+    const guard = flow?.around.find((around) => !flow.steps.some((step) => step.file === around.file))?.file;
+    const listed = buildTodo(nest, emptyExplanations("en")).flows.find((item) => item.id === flow?.id);
+    const text = { ...emptyExplanations("en"), flows: { [listed?.id as string]: { hash: listed?.hash as string, summary: "Lists things." } } };
+    expect(validateExplanations(nest, text).stale).toEqual([]);
+    const changed = { ...nest, files: nest.files.map((file) => (file.path === guard ? { ...file, hash: "changed" } : file)) };
+    expect(validateExplanations(changed, text).stale).toEqual([flow?.id]);
+  });
+  it("drops the overview when a route appears, and not when a file changes", () => {
+    const { overviewHash } = buildTodo(graph, emptyExplanations("en"));
+    const text = { ...base(), overview: "A small shop.", overviewHash };
+    const edited = { ...graph, files: graph.files.map((file) => (file.path === path ? file : { ...file, hash: "changed" })) };
+    expect(validateExplanations(edited, text).clean.overview).toBe("A small shop.");
+    expect(buildTodo(graph, validateExplanations(graph, text).clean).overview).toBe(false);
+    const grown = { ...graph, routes: [...graph.routes, { ...graph.routes[0], url: "/new" } as (typeof graph.routes)[number]] };
+    expect(validateExplanations(grown, text).stale).toEqual(["overview"]);
+    expect(validateExplanations(grown, text).clean.overview).toBeUndefined();
+  });
+  it("keeps an overview written before it had a hash, and asks to check it", () => {
+    const { clean } = validateExplanations(graph, { ...base(), overview: "A small shop." });
+    expect(clean.overview).toBe("A small shop.");
+    expect(buildTodo(graph, clean).overview).toBe(true);
+  });
   it("rejects text that looks like a credential", () => {
     const report = validateExplanations(graph, { ...base(), overview: "Uses key sk_live_abcdefghijkl1234" });
     expect(report.errors[0]).toContain("credential");

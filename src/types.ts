@@ -225,10 +225,12 @@ export interface Flow {
   };
   /**
    * True only if the trace found no database access, nothing in the trace was
-   * left unknown, and nothing that runs around it is proven to reach a database.
+   * left unknown, and nothing that runs around it reaches a database or was left unknown.
    * Database means Prisma or a library listed in packages.ts.
    */
   databaseFreeConfirmed: boolean;
+  /** Set when `steps` holds only the shortest way to each thing reached, out of this many steps. */
+  allSteps?: number;
 }
 
 export interface ModuleNode {
@@ -292,6 +294,8 @@ export interface Explanations {
   language: string;
   generatedBy?: string;
   overview?: string;
+  /** Ties the overview to the pages, routes, tables and services the app had when it was written. */
+  overviewHash?: string;
   files: Record<string, { hash: string; summary: string }>;
   modules: Record<string, { hash: string; summary: string }>;
   flows: Record<string, { hash: string; summary: string }>;

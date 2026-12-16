@@ -28,6 +28,14 @@ export interface ServerRoutes {
   limits: string[];
 }
 
+/** The addresses `forRoutes("cats/*splat")` or `forRoutes("cats/(.*)")` covers. */
+function startMatcher(path: string): RegExp {
+  const wildcard = path.search(/\/?[({]?\.?\*|\/?\{/);
+  if (wildcard === -1 && path !== "" && path !== "/") return routeMatcher(joinPath(path));
+  const start = joinPath(wildcard === -1 ? "" : path.slice(0, wildcard));
+  return new RegExp(`^${start === "/" ? "/" : `${start.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(/|$)`}`);
+}
+
 /** A test builds small apps of its own, and mounts the real routers elsewhere. */
 const isTest = (path: string) => classifyFile(path, null) === "test";
 const VERBS = new Map([["get", "GET"], ["post", "POST"], ["put", "PUT"], ["patch", "PATCH"], ["delete", "DELETE"], ["head", "HEAD"], ["options", "OPTIONS"], ["all", "ANY"]]);
@@ -100,7 +108,7 @@ export function discoverServerRoutes(context: ServerContext): ServerRoutes {
 
 type RouterEvent =
   | { type: "route"; order: number; file: string; method: string; path: string; entry: string }
-  | { type: "use"; order: number; file: string; path: string; entry: string }
+  | { type: "use"; order: number; file: string; path: string; entry: string; /** Set for `router.param("id", load)`. */ parameter?: string }
   | { type: "mount"; order: number; file: string; path: string; child: string };
 
 interface RouterInfo {
@@ -182,9 +190,35 @@ function discoverExpress(context: ServerContext) {
       const held = home?.values.get(nameOf(symbol));
       return home && held ? routerKey(home, held, depth + 1) : null;
     }
+    if (Node.isCallExpression(value)) {
+      // `app.use("/api", routes())`, where the function builds a router and returns it.
+      const called = resolveValue(info, value.getExpression());
+      const home = called ? infos.get(fileOf(called)) : undefined;
+      const fn = called && home ? functionBehind(home, nameOf(called)) : undefined;
+      for (const result of fn ? returnsOf(fn) : []) {
+        const found = routerKey(home as FileInfo, result, depth + 1);
+        if (found) return found;
+      }
+      return null;
+    }
     if (!Node.isIdentifier(value)) return null;
     const declaration = value.getSymbol()?.getDeclarations()?.[0];
     if (declaration && Node.isVariableDeclaration(declaration)) return routerKey(info, declaration.getInitializer(), depth + 1);
+    if (declaration && Node.isBindingElement(declaration)) {
+      // `({ app }: { app: Application }) => ...`, called as `load({ app })`.
+      const parameter = declaration.getParent()?.getParent();
+      const fn = parameter && Node.isParameterDeclaration(parameter) ? parameter.getParent() : undefined;
+      if (!parameter || !Node.isParameterDeclaration(parameter) || !fn) return null;
+      const name = declaration.getPropertyNameNode()?.getText() ?? declaration.getName();
+      const owner = functionSymbol(info, fn);
+      const index = "getParameters" in fn ? (fn as unknown as { getParameters(): Node[] }).getParameters().indexOf(parameter) : -1;
+      const filled = owner ? passed.get(`${owner}:${index}.${name}`) : undefined;
+      if (filled) return filled;
+      const shape = parameter.getTypeNode();
+      const member = shape && Node.isTypeLiteral(shape) ? shape.getProperty(name) : undefined;
+      const typed = isRouterType(info, member?.getTypeNode());
+      return typed ? register(`${info.path}@${declaration.getPos()}`, typed === "app", info.path) : null;
+    }
     if (declaration && Node.isParameterDeclaration(declaration)) {
       const fn = declaration.getParent();
       const owner = fn ? functionSymbol(info, fn) : null;
@@ -196,6 +230,17 @@ function discoverExpress(context: ServerContext) {
     }
     return null;
   }
+
+  const functionBehind = (home: FileInfo, name: string): Node | undefined => {
+    const held = home.values.get(name);
+    const value = held ? unwrap(held) : (home.source.getFunction(name) ?? (name === "default" ? home.source.getFunction((item) => item.isDefaultExport()) : undefined));
+    return value && (Node.isArrowFunction(value) || Node.isFunctionExpression(value) || Node.isFunctionDeclaration(value)) ? value : undefined;
+  };
+  const returnsOf = (fn: Node): Node[] => {
+    const body = Node.isArrowFunction(fn) || Node.isFunctionExpression(fn) || Node.isFunctionDeclaration(fn) ? fn.getBody() : undefined;
+    if (!body) return [];
+    return Node.isBlock(body) ? body.getDescendantsOfKind(SyntaxKind.ReturnStatement).flatMap((item) => item.getExpression() ?? []) : [body];
+  };
 
   function propertyRouter(owner: ClassInfo, name: string): string | null {
     const key = `${owner.id}.${name}`;
@@ -290,7 +335,7 @@ function discoverExpress(context: ServerContext) {
     for (const call of info.source.getDescendantsOfKind(SyntaxKind.CallExpression)) {
       const callee = call.getExpression();
       if (call.getArguments().length > 0) calls.push({ info, call });
-      if (Node.isPropertyAccessExpression(callee) && (VERBS.has(callee.getName()) || ["use", "listen"].includes(callee.getName()))) candidates.push({ info, call, name: callee.getName(), object: callee.getExpression() });
+      if (Node.isPropertyAccessExpression(callee) && (VERBS.has(callee.getName()) || ["use", "listen", "param"].includes(callee.getName()))) candidates.push({ info, call, name: callee.getName(), object: callee.getExpression() });
     }
   }
 
@@ -303,6 +348,17 @@ function discoverExpress(context: ServerContext) {
       const target = resolveValue(info, call.getExpression());
       if (!target) continue;
       call.getArguments().forEach((argument, index) => {
+        if (Node.isObjectLiteralExpression(argument)) {
+          for (const property of argument.getProperties()) {
+            const given = Node.isPropertyAssignment(property) ? property.getInitializer() : Node.isShorthandPropertyAssignment(property) ? property.getNameNode() : undefined;
+            if (!given || !Node.isIdentifier(given) || !("getName" in property)) continue;
+            const declared = Node.isShorthandPropertyAssignment(property) ? property.getValueSymbol()?.getDeclarations()?.[0] : undefined;
+            const key = declared && Node.isVariableDeclaration(declared) ? routerKey(info, declared.getNameNode()) : routerKey(info, given);
+            const name = (property as import("ts-morph").PropertyAssignment).getName();
+            if (key && !passed.has(`${target}:${index}.${name}`)) passed.set(`${target}:${index}.${name}`, key);
+          }
+          return;
+        }
         if (!Node.isIdentifier(argument) && !Node.isPropertyAccessExpression(argument)) return;
         const key = routerKey(info, argument);
         if (key && !passed.has(`${target}:${index}`)) passed.set(`${target}:${index}`, key);
@@ -332,6 +388,13 @@ function discoverExpress(context: ServerContext) {
     const order = Node.isPropertyAccessExpression(callee) ? callee.getNameNode().getStart() : call.getStart();
     const line = Node.isPropertyAccessExpression(callee) ? callee.getNameNode().getStartLineNumber() : call.getStartLineNumber();
     const method = VERBS.get(name);
+
+    if (name === "param") {
+      // `router.param("userId", load)` runs `load` before every route with `:userId`.
+      const parameter = args[0] ? constString(info, args[0]) : null;
+      if (parameter && args[1]) router.events.push({ type: "use", order, file: info.path, path: "", parameter, entry: context.addRegion(info, uniqueName(info, `param ${parameter}`), args.slice(1), line) });
+      continue;
+    }
 
     if (method) {
       // `router.route("/x").get(handler)` takes its address from the start of the chain.
@@ -396,7 +459,7 @@ function discoverExpress(context: ServerContext) {
     const next = new Set(trail).add(router.key);
     for (const event of router.events) {
       if (event.type === "use") continue;
-      const before = router.events.filter((item): item is RouterEvent & { type: "use" } => item.type === "use" && (item.file !== event.file || item.order < event.order) && covers(item.path, joinPath(event.path)));
+      const before = router.events.filter((item): item is RouterEvent & { type: "use" } => item.type === "use" && (item.parameter === undefined ? (item.file !== event.file || item.order < event.order) && covers(item.path, joinPath(event.path)) : event.type === "route" && event.path.split("/").some((segment) => segment.replace(/[?*+(].*$/, "") === `:${item.parameter}`)));
       const all = [...around, ...before.map((item): AroundRef => ({ entry: item.entry, role: "middleware" }))];
       if (event.type === "route") {
         served.push({ method: event.method, url: joinPath(prefix, event.path), entry: event.entry, file: event.file, around: all, origin });
@@ -561,7 +624,7 @@ function discoverNest(context: ServerContext) {
       const controller = resolveValue(info, argument);
       const path = constString(info, argument) ?? constString(info, property(argument, "path"));
       const verb = property(argument, "method")?.getText().split(".").pop();
-      const pattern = path === null ? null : path.includes("*") || path === "" || path === "/" ? new RegExp(`^${joinPath(path.replace(/\/?\{?\*.*$/, ""))}`) : routeMatcher(joinPath(path));
+      const pattern = path === null ? null : startMatcher(path);
       for (const route of served) {
         const matches = controller ? route.controller === controller : pattern !== null && pattern.test(samplePath(route.path)) && (!verb || verb === "ALL" || verb === route.method);
         if (matches) route.around = [{ entry, role: "middleware" }, ...route.around];

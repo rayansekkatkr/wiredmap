@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { getHeapStatistics } from "node:v8";
 import { version } from "../../package.json";
 import { SCHEMA_VERSION, type Edge, type FileNode, type Framework, type Graph, type ModelNode, type Reach } from "../types.js";
 import { analyzeProject, type AnalysisResult } from "./analyze.js";
-import { discoverFiles, gitInfo, hashContent, packageDependencies } from "./files.js";
+import { discoverFiles, gitInfo, hashContent, listedDependencies, localPackages, packageDependencies } from "./files.js";
 import { buildModules, layerFor } from "./modules.js";
 import { classifyFile, findAppDir, findNestedApps, findPagesDir, usesNext } from "./next.js";
 import { analyzePython, classifyPython, type PythonAnalysis } from "./python.js";
@@ -18,6 +19,16 @@ const BASE_LIMITS = [
   "Databases are recognised through Prisma and a fixed list of libraries. One reached through any other library is missed.",
   "SQL in raw queries is not parsed.",
 ];
+
+/** A project that would not fit in memory. */
+export class ProjectTooLarge extends Error {
+  constructor(
+    message: string,
+    readonly needed: number
+  ) {
+    super(message);
+  }
+}
 
 export interface ScanResult {
   graph: Graph;
@@ -46,6 +57,13 @@ export function scanProject(rootInput: string): ScanResult {
   const startedAt = Date.now();
   const root = resolve(rootInput);
   const discovered = discoverFiles(root);
+  // TypeScript keeps about 45 bytes in memory for each byte of source. Better to say so now than to stop halfway.
+  const needed = discovered.codeBytes * 45;
+  const available = getHeapStatistics().heap_size_limit;
+  if (needed > available) {
+    const apps = [...new Set(discovered.manifests.map((path) => path.slice(0, -"/package.json".length)))].filter((path) => /^(apps?|packages|services)\/[^/]+$/.test(path)).slice(0, 6);
+    throw new ProjectTooLarge(`This project is too large to scan at once: ${discovered.code.length} JavaScript and TypeScript files need about ${Math.round(needed / 1e9)} GB of memory, and ${Math.round(available / 1e9)} GB is available.${apps.length > 0 ? ` Scan one folder at a time, such as ${apps.join(", ")}.` : " Scan one folder at a time."}`, needed);
+  }
   const schemas = discovered.prismaSchemas.map((file) => ({ file, source: readFileSync(join(root, file), "utf8") }));
   const models: ModelNode[] = schemas.flatMap(({ file, source }) => parsePrismaSchema(file, source));
   const generatedClients = schemas.flatMap(({ file, source }) => generatedClientDirs(file, source));
@@ -54,10 +72,10 @@ export function scanProject(rootInput: string): ScanResult {
   discovered.ignoredCount += discovered.code.length - written.length;
   discovered.code = written;
   const dependencies = packageDependencies(root);
-  const appDir = findAppDir(discovered.code);
+  const appDir = findAppDir(discovered.code, usesNext(discovered.code, dependencies.all));
   const pagesDir = usesNext(discovered.code, dependencies.all) ? findPagesDir(discovered.code) : null;
   const python = analyzePython(root, discovered.python);
-  const analysis = mergePython(analyzeProject(root, discovered.code, models, { appDir, pagesDir, otherRoutes: python.routes, generatedClients, workspacePackages: dependencies.workspace }), python);
+  const analysis = mergePython(analyzeProject(root, discovered.code, models, { appDir, pagesDir, otherRoutes: python.routes, generatedClients, workspacePackages: dependencies.workspace, localPackages: localPackages(root, discovered.manifests), dependencies: new Set([...dependencies.all, ...listedDependencies(root, discovered.manifests)]) }), python);
   const allCode = [...discovered.code, ...discovered.python];
 
   // Framework conventions are links too: a layout wraps the pages under it.
@@ -165,6 +183,7 @@ export function scanProject(rootInput: string): ScanResult {
     const nested = findNestedApps(discovered.code);
     limits.unshift(`No page or API route was found, so this scan has no entry points.${nested.length > 0 ? ` Scan one of these folders instead: ${nested.join(", ")}.` : ""}`);
   }
+  if (discovered.skippedTests > 0) limits.unshift(`${discovered.skippedTests} test file(s) were left out, because the project is large. A file that only they use is reported as unreferenced.`);
   if (discovered.unreadInterfaces > 0) limits.unshift(`${discovered.unreadInterfaces} .vue, .svelte or .astro file(s) are not read. JavaScript files that only they use are not reported as unreferenced.`);
   const nestedApps = appDir || pagesDir || analysis.routes.length === 0 ? [] : findNestedApps(discovered.code);
   if (nestedApps.length > 0) limits.unshift(`The pages of the Next.js app in ${nestedApps.join(", ")} are not read from here. Scan that folder on its own to see them.`);

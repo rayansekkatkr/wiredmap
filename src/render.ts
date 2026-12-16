@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { packGraph } from "./pack.js";
 import type { Explanations, Graph } from "./types.js";
 
 /** Embeds JSON in a script tag so that file names or agent text can never close it. */
@@ -40,7 +41,7 @@ export function renderHtml(graph: Graph, explanations: Explanations, assets: { s
 </head>
 <body>
 <div id="root"></div>
-<script type="application/json" id="wiredmap-graph">${safeJson(graph)}</script>
+<script type="application/json" id="wiredmap-graph">${safeJson(packGraph(graph))}</script>
 <script type="application/json" id="wiredmap-explanations">${safeJson(explanations)}</script>
 <script>${script}</script>
 </body>
