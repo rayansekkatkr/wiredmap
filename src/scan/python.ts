@@ -1057,6 +1057,8 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   }
   /** `name` is what the code uses from the package. The cited line shows `shown`, such as the method called on it. */
   function usePackage(file: PythonFile, owner: string, node: SyntaxNode, pkg: string, name: string | null, shown: string | null = name) {
+    // `session.get(User, id)` is already a link to the table. Opening the session is what links to the library.
+    if (tables.size > 0 && shown !== name && isSession({ kind: "package", pkg, name: name ?? "" })) return;
     const service = pythonServiceFor(pkg, name ?? undefined);
     if (service) {
       services.set(service.id, { id: service.id, pkg, label: service.label, category: service.category });
@@ -1408,7 +1410,8 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
         if (initialiser && method !== initialiser && !isStatic(method)) addEdge(method.id, initialiser.id, "references", "proven", initialiser.file, childOf(initialiser.node, "VariableName") as SyntaxNode, "__init__");
       }
       for (const field of item.fields.values()) if (field.value && !tables.has(item.id)) walk(scope, item.id, [field.value]);
-      walk(scope, item.id, item.bases.filter((base) => !tables.has(item.id) || dotted(base, file.text).names.length > 0));
+      // A table is drawn as a table, so the classes it is built from add nothing.
+      if (!tables.has(item.id)) walk(scope, item.id, item.bases);
       if (isPydantic(item.id) && !tables.has(item.id)) addEdge(item.id, "validation:pydantic", "uses-validation", "proven", file, childOf(item.node, "VariableName") as SyntaxNode, item.name);
     }
     for (const [name, held] of file.values) {

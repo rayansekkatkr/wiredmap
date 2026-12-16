@@ -1,6 +1,6 @@
 ---
 name: wiredmap
-description: Build an evidence-backed visual map of a Next.js App Router project, explaining what each file does in plain language and tracing what happens on each route. Use when someone wants to see or understand their project's architecture, find where a feature lives, or understand code an AI wrote.
+description: Build an evidence-backed visual map of a Next.js, Express, NestJS or FastAPI project, explaining what each file does in plain language and tracing what happens on each route. Use when someone wants to see or understand their project's architecture, find where a feature lives, or understand code an AI wrote.
 ---
 
 # wiredmap
@@ -15,7 +15,7 @@ Create a local, interactive map of the project. The scanner supplies every link 
    npx -y @rayansekkat/wiredmap scan .
    ```
 
-   This reads the project without running its code, and writes to `.wiredmap/`. If the project is not a Next.js App Router app, say so: the map will have no routes. If the scan names app folders inside a monorepo, run it again on the one the person means.
+   This reads the project without running its code, and writes to `.wiredmap/`. If the scan finds no routes, say so: it reads those of Next.js, Express, NestJS and FastAPI, and a project built with something else gets a map of its files only. If it names app folders inside a monorepo, run it again on the one the person means.
 
 2. Read `.wiredmap/explain-todo.json`. It lists only what has no up-to-date explanation.
 

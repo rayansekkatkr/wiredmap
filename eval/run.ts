@@ -48,12 +48,12 @@ function pythonCrossCheck(root: string, importGraph: Map<string, Set<string>>) {
 }
 
 function importCrossCheck(root: string, graph: Graph, importGraph: Map<string, Set<string>>) {
-  // Aliases come from the nearest tsconfig.json that defines some.
+  // Aliases come from the nearest tsconfig.json or jsconfig.json that defines some.
   const optionsOf = (path: string): ts.CompilerOptions => {
     const options: ts.CompilerOptions = { moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext, allowJs: true, jsx: ts.JsxEmit.Preserve };
     for (let folder = dirname(path); ; folder = dirname(folder)) {
-      const configPath = join(root, folder, "tsconfig.json");
-      const paths = existsSync(configPath) ? ts.readConfigFile(configPath, ts.sys.readFile).config?.compilerOptions?.paths : undefined;
+      const configPath = ["tsconfig.json", "jsconfig.json"].map((name) => join(root, folder, name)).find((path) => existsSync(path));
+      const paths = configPath ? ts.readConfigFile(configPath, ts.sys.readFile).config?.compilerOptions?.paths : undefined;
       if (paths) return { ...options, paths, baseUrl: join(root, folder) };
       if (folder === ".") return options;
     }

@@ -635,6 +635,11 @@ function evidenceSentence(from: string, to: string, link: Pick<Edge, "kind" | "d
   }
 }
 
+const databaseLabels = new Set(graph.services.filter((service) => service.category === "database").map((service) => service.label));
+
+/** A back end on its own is called from elsewhere, so a missing caller says nothing. */
+const hasPages = graph.routes.some((route) => route.kind === "page");
+
 function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection) => void }) {
   const route = routeById.get(flow.routeId);
   const ordered = [...flow.links].sort((a, b) => (a.evidence.file === b.evidence.file ? a.evidence.line - b.evidence.line : 0));
@@ -650,6 +655,7 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
           {flow.label}
           <LegacyTag route={route} />
         </h2>
+        {route?.prefixUnknown ? <p className="kicker">The start of this address could not be read, so the real one may be longer.</p> : null}
         {route?.groups.length ? <p className="kicker">Sits in the folder group ({route.groups.join(", ")}). Next.js still serves this address.</p> : null}
       </div>
       <Explained text={explanations.flows?.[flow.id]?.summary} />
@@ -663,7 +669,7 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
           {flow.touches.rawSql ? <li>Runs raw SQL. The tables it touches are not analysed.</li> : null}
           {flow.touches.services.map((service) => (
             <li key={service}>
-              Sends work to <strong>{service}</strong>
+              {databaseLabels.has(service) ? "Reaches a database through" : "Sends work to"} <strong>{service}</strong>
             </li>
           ))}
           {flow.touches.externalHosts.map((host) => (
@@ -713,10 +719,12 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
               </li>
             ))}
           </ul>
-        ) : (
+        ) : hasPages ? (
           <p>
             <span className="status warn">No proven caller</span>
           </p>
+        ) : (
+          <p>This project has no pages, so its callers are outside the scan.</p>
         )}
         {flow.possibleCallers.length > 0 ? (
           <ul className="facts" style={{ marginTop: 6 }}>
@@ -728,7 +736,7 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
             ))}
           </ul>
         ) : null}
-        {flow.callers.length === 0 ? <p className="kicker">Outside clients and links built at runtime are invisible to this scan.</p> : null}
+        {flow.callers.length === 0 && hasPages ? <p className="kicker">Outside clients and links built at runtime are invisible to this scan.</p> : null}
       </Section>
       {flow.alsoRenders.length > 0 ? (
         <Section title="Also shows">

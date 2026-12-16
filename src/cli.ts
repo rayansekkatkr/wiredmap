@@ -6,7 +6,7 @@ import { loadViewerAssets, renderHtml } from "./render.js";
 import { scanProject, TOOL_VERSION } from "./scan/index.js";
 import type { Explanations, Graph } from "./types.js";
 
-const USAGE = `wiredmap ${TOOL_VERSION}: an evidence-backed architecture map for Next.js apps.
+const USAGE = `wiredmap ${TOOL_VERSION}: an evidence-backed architecture map for Next.js, Express, NestJS and FastAPI projects.
 
 Usage:
   wiredmap scan [path] [--out dir] [--language en]   Analyse a project. Writes graph.json and explain-todo.json.

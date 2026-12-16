@@ -10,7 +10,19 @@ File-level graphs overstate reach: importing one helper would appear to pull in 
 
 ## Use ts-morph, not tree-sitter, and do not load dependencies
 
-v0.1 targets one stack, so resolving names correctly matters more than language coverage. The checker runs with `noResolve` and `noLib`: it binds names within each file, while wiredmap resolves imports itself. Scanning works before `npm install` and ignores `node_modules`.
+Resolving names correctly matters more than language coverage. The checker runs with `noResolve` and `noLib`: it binds names within each file, while wiredmap resolves imports itself. Scanning works before `npm install` and ignores `node_modules`.
+
+## Read Python with a JavaScript parser
+
+Calling the `python3` on someone's computer would give the most faithful syntax tree, but it adds a dependency that varies by version. A compiled tree-sitter grammar adds a binary to load. Lezer's Python grammar is plain JavaScript, so `npx` is all it takes. CPython is used where it helps most: as an independent check of the imports, in the evaluation.
+
+## What runs around a request is kept apart
+
+A middleware, a guard or a layout runs on a request without being part of what the route does. Mixing them in would make every route of an app look like it reads the session table. Leaving them out would make "no database" false. They are listed separately, and they count when that claim is made.
+
+## Starting the server is not answering a request
+
+The file that creates an Express or FastAPI app also connects to the database and registers every router. That code runs once. Requests do not go through it, so traces skip it.
 
 ## Two states: proven and unknown
 
