@@ -392,5 +392,54 @@
       "PUT /post/{}/views",
       "PUT /publish/{}"
     ]
+  },
+  {
+    "repository": "polarsource/polar",
+    "commit": "fdcffb4c9a4411d0fa43b37e13a0d92aa23459a8",
+    "path": "server",
+    "routesFrom": "The OpenAPI file its own test suite compares the running app with. It lists the public routes only",
+    "openapi": "tests/openapi.2026-10.json"
+  },
+  {
+    "repository": "mongodb-developer/pymongo-fastapi-crud",
+    "commit": "fc98f1923cfeed274acbb3424c30b106bd797399",
+    "services": {
+      "POST /book": [
+        "MongoDB"
+      ],
+      "GET /book": [
+        "MongoDB"
+      ],
+      "GET /book/{id}": [
+        "MongoDB"
+      ],
+      "PUT /book/{id}": [
+        "MongoDB"
+      ],
+      "DELETE /book/{id}": [
+        "MongoDB"
+      ]
+    }
+  },
+  {
+    "repository": "mongodb-developer/mern-stack-example",
+    "commit": "030c7a4e4f32c3f3db7688456552434634cfb14e",
+    "services": {
+      "GET /record": [
+        "MongoDB"
+      ],
+      "GET /record/:id": [
+        "MongoDB"
+      ],
+      "POST /record": [
+        "MongoDB"
+      ],
+      "PATCH /record/:id": [
+        "MongoDB"
+      ],
+      "DELETE /record/:id": [
+        "MongoDB"
+      ]
+    }
   }
 ]
