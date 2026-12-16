@@ -22,6 +22,10 @@ A middleware, a guard or a layout runs on a request without being part of what t
 
 Each one keeps the name its framework gives it: middleware, guard, interceptor, pipe, dependency or layout. A guard that a decorator adds under a condition is shown as running for some requests. One that the scan does not find is never reported as removed or absent, because it can be set up in a way the scan does not read.
 
+## "Always" covers every address, not an example
+
+`/blog/[slug]` answers `/blog/hello` and `/blog/public`. A `matcher` that leaves out `/blog/public` protects the first one only, so trying one example address says too much. The scan compares the whole set of addresses of the route with the set that the matcher accepts, and leaves out those that a more precise route answers. What it cannot settle is shown as running for some requests.
+
 ## What a function prepares counts for the routes it declares
 
 In `function build() { const store = connect(); router.get("/", () => store.list()) }`, the route shows no database on its own. The local values it uses are followed as code of their own, and one that the caller provides is marked unknown. This can count something that only ran at startup, which is the safer mistake: the other way round, the map would say that a request reaches no database when it does. The server object is the exception, because it leads to every module.

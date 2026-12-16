@@ -1,3 +1,4 @@
+import type { Addresses } from "./addresses.js";
 import type { FileKind, RouteHandler, RouteNode } from "../types.js";
 import { appFolder } from "./shared.js";
 
@@ -252,6 +253,9 @@ export function middlewareMatcher(source: string): RegExp | null {
   while (index < source.length) {
     const named = source.slice(index).match(/^(\/?):(\w+)/);
     const bare = source.slice(index).match(/^(\/?)\(/);
+    // `{/old}?` is rare, and reading it as text would be wrong.
+    if (source[index] === "{") return null;
+    if (source[index] === "\\" && index + 1 < source.length) index++;
     if (!named && !bare) {
       pattern += (source[index] as string).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       index++;
@@ -272,16 +276,56 @@ export function middlewareMatcher(source: string): RegExp | null {
     else pattern += repeat === "?" ? `(?:${slash}(?:${inside}))?` : `${slash}(?:${inside})`;
   }
   try {
-    return new RegExp(`^${pattern || "\\/"}\\/?$`, "i");
+    // Next.js compares letter case: `/Admin` does not cover `/admin`.
+    return new RegExp(`^${pattern || "\\/"}\\/?$`);
   } catch {
     return null;
   }
 }
 
-/** Whether a middleware with this matcher runs for a route: for every request, for some, or never. */
-export function middlewareCovers(source: string, matcher: RegExp, url: string): "always" | "sometimes" | "never" {
-  if (matcher.test(samplePath(url))) return "always";
-  // `/blog/private` is one of the addresses of `/blog/[slug]`.
-  const example = source.replace(/:(\w+)(\([^)]*\))?[*+?]?/g, "x").replace(/\(.*\)[*+?]?/g, "x");
-  return url.includes("[") && routeMatcher(url).test(example) ? "sometimes" : "never";
+/** A pattern that decides which addresses something runs for. Without `isSure`, it also looks at something else, such as a cookie. */
+export interface AddressRule {
+  matcher: RegExp;
+  isSure: boolean;
+}
+
+type Segment = string | { holds: "one" | "some" | "any" };
+const segmentsOf = (url: string): Segment[] =>
+  url
+    .split("/")
+    .filter((written) => written !== "")
+    .map((written) => {
+      const segment = bracketSegment(written);
+      if (/^\[\[\.\.\./.test(segment)) return { holds: "any" };
+      if (/^\[\.\.\./.test(segment)) return { holds: "some" };
+      return /[[{:*]/.test(segment) ? { holds: "one" } : segment;
+    });
+/** Whether one address can belong to both routes. */
+function canMeet([a, ...restA]: Segment[], [b, ...restB]: Segment[]): boolean {
+  const isMany = (segment: Segment | undefined) => typeof segment === "object" && segment.holds !== "one";
+  if (isMany(a) || isMany(b)) return true;
+  if (a === undefined || b === undefined) return a === b;
+  return (typeof a === "object" || typeof b === "object" || a === b) && canMeet(restA, restB);
+}
+
+/**
+ * Whether something runs for a route: for every request it answers, for some of them, or never.
+ * `/blog/[slug]` also answers `/blog/public`, so every address counts, not an example. What cannot be settled is `sometimes`.
+ * An address that a more precise route of `all` answers, such as `/blog/new`, does not belong to this one.
+ */
+export function runsFor(addresses: Addresses, rules: AddressRule[], url: string, all: string[] = []): "always" | "sometimes" | "never" {
+  const segments = segmentsOf(url);
+  const sure = rules.filter((rule) => rule.isSure);
+  if (segments.every((segment) => typeof segment === "string")) {
+    if (sure.some((rule) => rule.matcher.test(url))) return "always";
+    return rules.some((rule) => rule.matcher.test(url)) ? "sometimes" : "never";
+  }
+  const others = all.filter((item) => compareSpecificity(item, url) < 0).map(segmentsOf).filter((other) => canMeet(segments, other));
+  const own = addresses.without(addresses.route(segments), others.map((other) => addresses.route(other)));
+  const read = (items: AddressRule[]) => {
+    const texts = items.map((rule) => addresses.expression(rule.matcher));
+    return texts.every((item) => item !== null) ? addresses.share(own, texts) : null;
+  };
+  if (sure.length > 0 && read(sure) === "all") return "always";
+  return read(rules) === "none" ? "never" : "sometimes";
 }

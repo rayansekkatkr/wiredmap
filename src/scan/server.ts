@@ -1,7 +1,8 @@
 import { Node, SyntaxKind, type CallExpression, type ClassDeclaration, type Decorator, type Identifier } from "ts-morph";
 import type { AroundRef, RouteHandler, RouteNode, UnknownReason } from "../types.js";
 import type { ClassInfo, FileInfo } from "./analyze.js";
-import { routeMatcher, samplePath } from "./next.js";
+import { Addresses } from "./addresses.js";
+import { routeMatcher, runsFor, samplePath } from "./next.js";
 import { appFolder } from "./shared.js";
 
 /** What the analyser lends to route discovery. */
@@ -889,14 +890,15 @@ function discoverNest(context: ServerContext) {
   if (generated > 0) limits.push(`${generated} NestJS controller(s) get routes from a library or from a class that a function builds. Those routes are not shown.`);
 
   // `consumer.apply(AuthMiddleware).forRoutes(...)` runs only for the addresses it names.
+  const addresses = new Addresses();
   for (const { info, call } of consumers) {
     let current = unwrap(call.getExpressionIfKindOrThrow(SyntaxKind.PropertyAccessExpression).getExpression());
     let applied: Node[] = [];
-    const excluded: { pattern: RegExp; verb: string | undefined }[] = [];
+    const excluded: { matcher: RegExp; verb: string | undefined }[] = [];
     const ruleOf = (argument: Node) => {
       const path = constString(info, argument) ?? constString(info, property(argument, "path"));
       const verb = property(argument, "method")?.getText().split(".").pop();
-      return path === null ? null : { pattern: startMatcher(path), verb: verb === "ALL" ? undefined : verb };
+      return path === null ? null : { matcher: startMatcher(path), verb: verb === "ALL" ? undefined : verb };
     };
     while (Node.isCallExpression(current)) {
       const callee = current.getExpression();
@@ -908,18 +910,22 @@ function discoverNest(context: ServerContext) {
     if (applied.length === 0) continue;
     const entry = context.addRegion(info, `middleware ${naming(applied)} (line ${call.getStartLineNumber()})`, applied, call.getStartLineNumber());
     const inApps = new Set(appsWithModule(classAround(info, call), info.path).map((app) => app.key));
-    const covers = (route: (typeof served)[number], rule: { pattern: RegExp; verb: string | undefined }) => rule.pattern.test(samplePath(route.path)) && (!rule.verb || rule.verb === route.method);
-    const added = new Set<(typeof served)[number]>();
-    for (const argument of call.getArguments()) {
+    /** `/users/me` is one of the addresses of `/users/:id`, so a rule can count for a part of a route. */
+    const covers = (route: (typeof served)[number], rules: { matcher: RegExp; verb: string | undefined }[]) => {
+      const own = rules.filter((rule) => !rule.verb || rule.verb === route.method).map((rule) => ({ matcher: rule.matcher, isSure: true }));
+      return own.length === 0 ? "never" : runsFor(addresses, own, route.path);
+    };
+    const given = call.getArguments().map((argument) => {
       context.ignore(argument);
-      const controller = resolveValue(info, argument);
-      const rule = ruleOf(argument);
-      for (const route of served) {
-        if (!inApps.has(route.app.key) || added.has(route) || excluded.some((item) => covers(route, item))) continue;
-        if (controller ? route.controller !== controller : rule === null || !covers(route, rule)) continue;
-        added.add(route);
-        route.around = [{ entry, role: "middleware" }, ...route.around];
-      }
+      return { controller: resolveValue(info, argument), rule: ruleOf(argument) };
+    });
+    for (const route of served) {
+      if (!inApps.has(route.app.key)) continue;
+      const isNamed = given.some(({ controller }) => controller && route.controller === controller);
+      const runs = isNamed ? "always" : covers(route, given.flatMap(({ controller, rule }) => (controller || !rule ? [] : [rule])));
+      const left = covers(route, excluded);
+      if (runs === "never" || left === "always") continue;
+      route.around = [{ entry, role: "middleware", ...(runs === "sometimes" || left === "sometimes" ? { sometimes: true } : {}) }, ...route.around];
     }
   }
   return { ...none, served: served as Served[], unnamed, limits };

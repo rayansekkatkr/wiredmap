@@ -11,7 +11,8 @@ export const SECRET_SHAPES = new RegExp(
     "[0-9]{8,10}:[A-Za-z0-9_-]{35}", // Telegram
   ]
     .map((shape) => `(?<![A-Za-z0-9])(?:${shape})`)
-    .concat("(?<=[a-z][a-z0-9+.-]*://)[^\\s/@:\"'\\\\]*:[^\\s/@\"'\\\\]+(?=@)") // `user:password` before a host
+    // `user:password` before a host. The password can hold `@` or `/`, and `host:8080/` is not one.
+    .concat("(?<=[A-Za-z][A-Za-z0-9+.-]*://)[^\\s/@:\"'\\\\]*:(?![0-9]{1,5}[/?#])[^\\s\"'\\\\]+(?=@)")
     .join("|")
 );
 const EVERY_SECRET = new RegExp(SECRET_SHAPES.source, "g");

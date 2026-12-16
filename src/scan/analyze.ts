@@ -4,7 +4,8 @@ import { readText, type LocalPackage } from "./files.js";
 import { Node, Project, SyntaxKind, ts, type BindingElement, type ClassDeclaration, type ExportDeclaration, type Identifier, type ImportDeclaration, type SourceFile, type Symbol as MorphSymbol } from "ts-morph";
 import type { Edge, EdgeKind, EdgeState, ModelNode, RouteNode, ServiceNode, SymbolNode, UnknownNote, UnknownReason } from "../types.js";
 import { serviceFor, validationFor, packageRoot } from "./packages.js";
-import { buildPagesRoutes, buildRoutes, classifyFile, compareSpecificity, HTTP_METHODS, middlewareCovers, middlewareMatcher, routeMatcher, samplePath } from "./next.js";
+import { Addresses } from "./addresses.js";
+import { type AddressRule, buildPagesRoutes, buildRoutes, classifyFile, compareSpecificity, HTTP_METHODS, middlewareMatcher, routeMatcher, runsFor, samplePath } from "./next.js";
 import { modelFromClass, ormOperation, type OrmFlavour } from "./orm.js";
 import { delegateName, isInside, operationKind } from "./prismaSchema.js";
 import { discoverServerRoutes, nameRoutes } from "./server.js";
@@ -1498,7 +1499,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     const given = property && Node.isPropertyAssignment(property) ? unwrapped(property.getInitializer()) : undefined;
     const isRead = !exported.includes("config") || (config !== undefined && Node.isObjectLiteralExpression(config) && (property === undefined || given !== undefined));
     // Null when it runs for every address.
-    let rules: { source: string; matcher: RegExp; sometimes: boolean }[] | null = null;
+    let rules: AddressRule[] | null = null;
     let isSettled = isRead;
     if (given) {
       rules = [];
@@ -1510,17 +1511,19 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
         const matcher = source === null ? null : middlewareMatcher(source);
         if (source === null || !matcher) isSettled = false;
         // `has` and `missing` look at headers and cookies, which the address does not tell.
-        else rules.push({ source, matcher, sometimes: condition?.getProperty("has") !== undefined || condition?.getProperty("missing") !== undefined });
+        else rules.push({ matcher, isSure: condition?.getProperty("has") === undefined && condition?.getProperty("missing") === undefined });
       }
     }
     if (!isSettled) {
       rules = null;
       startUnknowns.push({ file: path, owner: entry, line: property?.getStartLineNumber() ?? 1, reason: "dynamic-url", detail: "The addresses this file runs for are computed, so it is shown on all of them" });
     }
+    const addresses = new Addresses();
+    const urls = [...new Set(nextRoutes.map((route) => route.url))];
     for (const route of nextRoutes) {
-      const found = rules?.map((rule) => ({ rule, covers: middlewareCovers(rule.source, rule.matcher, route.url) })).filter(({ covers }) => covers !== "never");
-      if (found?.length === 0) continue;
-      const sometimes = !isSettled || (found?.every(({ rule, covers }) => covers === "sometimes" || rule.sometimes) ?? false);
+      const runs = rules ? runsFor(addresses, rules, route.url, urls) : "always";
+      if (runs === "never") continue;
+      const sometimes = !isSettled || runs === "sometimes";
       for (const handler of route.handlers) handler.around = [{ entry, role: "middleware", ...(sometimes ? { sometimes } : {}) }, ...handler.around];
     }
   }
