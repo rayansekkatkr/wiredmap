@@ -1,16 +1,58 @@
-# wiredmap
+<div align="center">
 
-[![npm](https://img.shields.io/npm/v/@rayansekkat/wiredmap)](https://www.npmjs.com/package/@rayansekkat/wiredmap) [![CI](https://github.com/rayansekkatkr/wiredmap/actions/workflows/ci.yml/badge.svg)](https://github.com/rayansekkatkr/wiredmap/actions/workflows/ci.yml)
+<a href="https://rayansekkatkr.github.io/wiredmap/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/banner-dark.png">
+    <img src="https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/banner-light.png" alt="wiredmap: see how your AI-built app is actually wired. Every solid wire points to a line of code." width="100%">
+  </picture>
+</a>
 
-See how your AI-built app is actually wired.
+<br><br>
 
-wiredmap scans a Next.js, Express, NestJS or FastAPI project and turns it into an interactive map: what the app is made of, what happens on each route, and what each file does in plain language. Every solid wire on the map points to the file and line of code that proves it. When the scan cannot prove a link, the map says so.
+[![npm](https://img.shields.io/npm/v/@rayansekkat/wiredmap?color=0d7671&label=npm)](https://www.npmjs.com/package/@rayansekkat/wiredmap)
+[![CI](https://github.com/rayansekkatkr/wiredmap/actions/workflows/ci.yml/badge.svg)](https://github.com/rayansekkatkr/wiredmap/actions/workflows/ci.yml)
+[![Node](https://img.shields.io/node/v/@rayansekkat/wiredmap?color=0d7671)](https://nodejs.org/)
+[![License](https://img.shields.io/npm/l/@rayansekkat/wiredmap?color=0d7671)](https://github.com/rayansekkatkr/wiredmap/blob/main/LICENSE)
 
-**[Open the live demo](https://rayansekkatkr.github.io/wiredmap/)**: the map of a real portfolio site, with nothing to install.
+**[Live demo](https://rayansekkatkr.github.io/wiredmap/)** ·
+[Quick start](#quick-start) ·
+[What you get](#what-you-get) ·
+[Frameworks](#supported-frameworks) ·
+[Accuracy](#accuracy) ·
+[Limits](#current-limits)
 
-![Application map of a real Next.js project](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/application-map.png)
+</div>
 
-## The problem
+wiredmap scans a **Next.js**, **Express**, **NestJS** or **FastAPI** project and turns it into an interactive map: what the app is made of, what happens on each route, and what each file does in plain language. Every solid wire points to the file and line that proves it. When the scan cannot prove a link, the map says so.
+
+[![Following a request on the map, from the route to the email service](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/demo.gif)](https://rayansekkatkr.github.io/wiredmap/)
+
+## Quick start
+
+You need Node.js 20 or later, even to scan a Python project. No AI, no API key, and no need to install the project's dependencies.
+
+```bash
+cd /path/to/your-project
+npx @rayansekkat/wiredmap map .
+```
+
+Then open `.wiredmap/map.html` in a browser.
+
+> [!TIP]
+> Add `.wiredmap` to your project's `.gitignore`, or pass `--out` to write somewhere else.
+
+### Add explanations with your coding agent
+
+wiredmap ships as an [Agent Skill](https://agentskills.io/), so it works with agents that support that format. Copy `skills/wiredmap` into your agent's skills folder and ask it to map your project. The agent will:
+
+1. Run the scan.
+2. Read `.wiredmap/explain-todo.json`, which lists only what has no up-to-date explanation.
+3. Read those files and write `.wiredmap/explanations.json`.
+4. Build the map and report what is worth checking.
+
+No API key is involved: wiredmap never calls a model itself. Your agent does that part.
+
+## Why
 
 With a coding agent, you can ship a working app with 150 files without knowing how they fit together:
 
@@ -20,8 +62,6 @@ With a coding agent, you can ship a working app with 150 files without knowing h
 - Which outside services does the app depend on?
 
 Reading every file is slow, and a diagram drawn by a language model can look convincing while showing links that do not exist. People who did not write the code are the least able to catch that kind of mistake.
-
-## The approach
 
 wiredmap keeps facts and explanations apart.
 
@@ -60,72 +100,7 @@ The scan lists what deserves a second look:
 
 These are leads, not verdicts. An outside client or a link built at runtime is invisible to the scan, so "no proven caller" never means "unused".
 
-## Getting started
-
-You need Node.js 20 or later, even to scan a Python project. The project you scan does not need its dependencies installed.
-
-Scan a project and build the map, with no AI and no API key:
-
-```bash
-cd /path/to/your-project
-npx @rayansekkat/wiredmap map .
-
-# Then open .wiredmap/map.html in a browser
-```
-
-Add `.wiredmap` to your project's `.gitignore`, or pass `--out` to write somewhere else.
-
-### Add explanations with your coding agent
-
-wiredmap ships as an [Agent Skill](https://agentskills.io/), so it works with agents that support that format. Copy `skills/wiredmap` into your agent's skills folder and ask it to map your project. The agent will:
-
-1. Run the scan.
-2. Read `.wiredmap/explain-todo.json`, which lists only what has no up-to-date explanation.
-3. Read those files and write `.wiredmap/explanations.json`.
-4. Build the map and report what is worth checking.
-
-No API key is involved: wiredmap never calls a model itself. Your agent does that part.
-
-## Commands
-
-| Command | What it does |
-|---|---|
-| `npx @rayansekkat/wiredmap scan [path]` | Analyses the project and writes `graph.json` and `explain-todo.json`. |
-| `npx @rayansekkat/wiredmap render [path]` | Validates `explanations.json` and writes `map.html`. |
-| `npx @rayansekkat/wiredmap map [path]` | Runs `scan`, then `render`. |
-
-Options:
-
-- `--out <dir>` sets the output folder. The default is `<path>/.wiredmap`.
-- `--language <code>` sets the language for new explanations. The default is `en`.
-
-Exit codes: `0` success, `1` invalid input, `2` usage error.
-
-### Output files
-
-| File | Written by | Contents |
-|---|---|---|
-| `graph.json` | Scanner | Files, functions, routes, models, services, links, unknowns, request traces, groups and leads. |
-| `explain-todo.json` | Scanner | What still needs an explanation. |
-| `explanations.json` | Your agent | Plain-language text, tied to a hash of each file. |
-| `map.html` | Renderer | The interactive map, as one self-contained file. |
-
-## How it works
-
-```mermaid
-flowchart LR
-    A[Project files] --> B[Scanner]
-    B --> C[graph.json]
-    C --> D[explain-todo.json]
-    D --> E[Coding agent]
-    A --> E
-    E --> F[explanations.json]
-    C --> G[Renderer]
-    F --> G
-    G --> H[map.html]
-```
-
-### What it supports
+## Supported frameworks
 
 | Framework | Routes | What runs around a route | Tables |
 |---|---|---|---|
@@ -137,52 +112,23 @@ flowchart LR
 
 Other databases, such as Drizzle, Supabase, MongoDB drivers or asyncpg, appear as a service rather than table by table. One repository can hold a TypeScript front end and a Python back end: a `fetch` in one is linked to the route in the other. Other JavaScript, TypeScript and Python projects still get their files, links and services, without routes to follow.
 
-### What the scanner reads
-
-Files come from `git ls-files`, including new files you have not committed yet, or from a walk that respects `.gitignore` when there is no Git repository. The scanner then reads:
-
-| Source | What it learns |
-|---|---|
-| `app/` and `pages/` folder conventions | Pages, API routes and their HTTP methods, layouts, metadata routes, and route groups such as `(legacy)` |
-| Calls and decorators of Express, NestJS and FastAPI | The full address of each route, through every router it is mounted on |
-| `this.users.find()`, `Depends(get_db)` | Injected services, followed method by method |
-| Imports and exports | Links between functions, followed through barrel files and path aliases such as `@/lib/...`. CommonJS `require` and Python imports work the same way |
-| JSX and call sites | Which function calls or shows what, and on which line |
-| `prisma/*.prisma` and client calls | Tables, and which function reads or writes them, such as `prisma.blogPost.findMany()`. Clients generated into your project (the Prisma 7 default) are followed too |
-| TypeORM entities, Mongoose, SQLAlchemy and SQLModel models | The same, such as `select(User)` or `this.users.save()` |
-| Known packages | Outside services such as Resend, Stripe, OpenAI or Clerk, databases reached through Drizzle, Neon, Supabase or Kysely, and validation libraries such as zod |
-| `fetch`, axios, `<Link>`, `router.push`, `redirect` | Calls to your own routes, with their HTTP method, and to outside hosts |
-| `process.env.NAME` | The names of the settings each path reads |
-
-### Links between functions, not files
-
-If a route imports one helper from a file, it does not inherit the database queries of that file's other functions. This is what makes a statement like "no known database library is reached on this path" defensible. The scanner attributes each usage to its enclosing top-level declaration, then follows those links from each route's entry point.
-
-Working on the syntax tree also removes a whole class of false positives. For example, code samples stored inside a string, such as blog post content in a seed file, are correctly ignored. A text search would report them as real queries and imports.
-
-### Proven and unknown
-
-| State | Meaning | Example |
-|---|---|---|
-| **Proven** (solid wire) | Read directly from the code or a framework convention. | `fetch("/api/contact")` |
-| **Possible** (dashed wire) | The code hints at a link it cannot confirm. | ``fetch(`${BASE}/api/health`)`` |
-| **Unknown** (note) | The scan knows it cannot tell. | `fetch(url)`, `prisma[name].findMany()`, raw SQL tables |
-
-"No known database library is reached" only appears when the whole path was traced, nothing on it was left unknown, and no layout around the page is proven to reach a database. Databases are recognised through the tables above and a fixed list of libraries in [`packages.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/src/scan/packages.ts), so one reached through any other library is missed.
-
-### How files are grouped
-
-Groups come from fixed rules, so the same project always gives the same result:
-
-1. Pages and API routes are grouped by the first named segment of their URL, so `/blog/[slug]` joins `blog`. In a back end, a folder or file named after that segment joins it too, so `services/user.service.ts` joins `users`.
-2. `components/<name>/` and `lib/<name>/` join the group called `<name>`.
-3. A file in a generic folder joins a feature of the same name, so `lib/validations/contact.ts` joins `contact`.
-4. Database clients and schemas form `Database`. Scripts and config files get their own groups.
-5. Anything else stays `Unclassified`. A visible gap is more honest than a confident wrong guess.
-
 ## Accuracy
 
-Accuracy is measured, and CI fails if it regresses:
+Accuracy is measured on real projects, and CI fails if it regresses.
+
+| Compared with | Result |
+|---|---|
+| Routes documented by the authors of 6 back ends | **261 of 261** found |
+| Tables and services reached, checked by hand on 5 back ends | **47 of 47** traces right |
+| Imports read by TypeScript's own parser, on 2 Next.js projects | **100%** and **99.6%** recall, **100%** precision |
+
+> [!NOTE]
+> Read these numbers as a regression baseline, not a general accuracy claim. The samples are small, and part of them were written while the scanner was being built. Well-known examples also tend to be tidier than most code.
+
+<details>
+<summary><b>Full results and how they are checked</b></summary>
+
+**Next.js**, against hand-written expectations and TypeScript itself:
 
 ```bash
 npm run eval -- <path-to-repo> [truth-file.json]
@@ -195,7 +141,7 @@ npm run eval -- <path-to-repo> [truth-file.json]
 | Imports compared with TypeScript's `preProcessFile` | 100% recall, 100% precision | 99.6% recall, 100% precision |
 | Proven links whose cited line contains the claimed name | 179 of 179 | 1,902 of 1,904 |
 
-Back ends are measured on projects by other authors, at a fixed commit:
+**Back ends**, on projects by other authors at a fixed commit:
 
 ```bash
 npm run eval:frameworks
@@ -209,12 +155,17 @@ npm run eval:frameworks
 | [node-express-realworld-example-app](https://github.com/gothinkster/node-express-realworld-example-app) (Express, Prisma) | 19 of 19 found | 11 of 11 |
 | [nestjs-realworld-example-app](https://github.com/lujakob/nestjs-realworld-example-app) (NestJS, TypeORM) | No list to compare with | 11 of 11 |
 | [prisma-examples](https://github.com/prisma/prisma-examples), `orm/nest` (NestJS, Prisma) | 9 of 9 found | |
+| [polar](https://github.com/polarsource/polar), `server` (FastAPI, SQLAlchemy, 2,566 files) | 178 of 178 found | |
+| [pymongo-fastapi-crud](https://github.com/mongodb-developer/pymongo-fastapi-crud) (FastAPI, MongoDB) | No list to compare with | 5 of 5 |
+| [mern-stack-example](https://github.com/mongodb-developer/mern-stack-example) (Express, MongoDB) | No list to compare with | 5 of 5 |
 
-The documented routes come from API clients, Swagger comments, a Postman collection and README files, not from wiredmap. Three more routes were found that the documentation leaves out, and all three are in the code. A trace counts as right when it reaches exactly the tables, with exactly the operations, that the source shows. Python imports are also compared with CPython's own parser: both agree on every import of the two FastAPI projects.
+The documented routes come from API clients, OpenAPI files, Swagger comments, a Postman collection and README files, not from wiredmap. On the first five projects with such a list, the scan finds three more routes, all of them in the code. Polar documents its public API only, so its other routes are not counted either way. A trace counts as right when it reaches exactly the tables, with exactly the operations, or exactly the services that the source shows. Python imports are also compared with CPython's own parser: both agree on every import of the two FastAPI projects.
 
-A test suite also covers deliberate traps in [`test/fixtures/trap-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file. A second fixture, [`claims-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/claims-app), holds paths that reach a database in ways that are easy to miss. There is one more for each framework.
+A test suite also covers deliberate traps in [`test/fixtures/trap-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file. A second fixture, [`claims-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/claims-app), holds paths that reach a database in ways that are easy to miss. There is one more for each framework, and [`regressions.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/regressions.test.ts) keeps the patterns that a new project once got wrong.
 
-Read these numbers as a regression baseline, not a general accuracy claim. The samples are small, and they were written while the scanner was being built. The projects by other authors are well-known examples, which tend to be tidier than most code. The last check confirms that a line mentions the claimed name, which is weaker than confirming the whole link.
+The check on cited lines confirms that a line mentions the claimed name, which is weaker than confirming the whole link.
+
+</details>
 
 ## Privacy and safety
 
@@ -240,9 +191,134 @@ Explanations and file paths do end up in `map.html`, so read it before sharing i
 - A Prisma client passed to other code is followed only into parameters typed as a Prisma client. Elsewhere it is noted as unknown.
 - A monorepo is scanned one app at a time. Packages from the same workspace are noted as unknown.
 - Links built at runtime stay possible or unknown.
-- A 300-file project takes a few seconds to scan.
+- When two functions answer the same method and address, for example for two API versions, only the first is shown. The map says how many are left out.
+- A value kept on the request, such as `req.db`, is followed when every assignment leads to the same library. Otherwise the path is marked unknown.
+- A 300-file project takes a few seconds to scan. One with 2,500 files takes about half a minute, and its map is heavy to open.
 
-## Project structure
+## Reference
+
+<details>
+<summary><b>Commands and options</b></summary>
+
+| Command | What it does |
+|---|---|
+| `npx @rayansekkat/wiredmap scan [path]` | Analyses the project and writes `graph.json` and `explain-todo.json`. |
+| `npx @rayansekkat/wiredmap render [path]` | Validates `explanations.json` and writes `map.html`. |
+| `npx @rayansekkat/wiredmap map [path]` | Runs `scan`, then `render`. |
+
+Options:
+
+- `--out <dir>` sets the output folder. The default is `<path>/.wiredmap`.
+- `--language <code>` sets the language for new explanations. The default is `en`.
+
+Exit codes: `0` success, `1` invalid input, `2` usage error.
+
+</details>
+
+<details>
+<summary><b>Output files</b></summary>
+
+| File | Written by | Contents |
+|---|---|---|
+| `graph.json` | Scanner | Files, functions, routes, models, services, links, unknowns, request traces, groups and leads. |
+| `explain-todo.json` | Scanner | What still needs an explanation. |
+| `explanations.json` | Your agent | Plain-language text, tied to a hash of each file. |
+| `map.html` | Renderer | The interactive map, as one self-contained file. |
+
+</details>
+
+<details>
+<summary><b>How a scan works</b></summary>
+
+```mermaid
+flowchart LR
+    A[Project files] --> B[Scanner]
+    B --> C[graph.json]
+    C --> D[explain-todo.json]
+    D --> E[Coding agent]
+    A --> E
+    E --> F[explanations.json]
+    C --> G[Renderer]
+    F --> G
+    G --> H[map.html]
+```
+
+If a route imports one helper from a file, it does not inherit the database queries of that file's other functions. This is what makes a statement like "no known database library is reached on this path" defensible. The scanner attributes each usage to its enclosing top-level declaration, then follows those links from each route's entry point.
+
+Working on the syntax tree also removes a whole class of false positives. For example, code samples stored inside a string, such as blog post content in a seed file, are correctly ignored. A text search would report them as real queries and imports.
+
+</details>
+
+<details>
+<summary><b>What the scanner reads</b></summary>
+
+Files come from `git ls-files`, including new files you have not committed yet, or from a walk that respects `.gitignore` when there is no Git repository. The scanner then reads:
+
+| Source | What it learns |
+|---|---|
+| `app/` and `pages/` folder conventions | Pages, API routes and their HTTP methods, layouts, metadata routes, and route groups such as `(legacy)` |
+| Calls and decorators of Express, NestJS and FastAPI | The full address of each route, through every router it is mounted on |
+| `this.users.find()`, `Depends(get_db)` | Injected services, followed method by method |
+| Imports and exports | Links between functions, followed through barrel files and path aliases such as `@/lib/...`. CommonJS `require` and Python imports work the same way |
+| JSX and call sites | Which function calls or shows what, and on which line |
+| `prisma/*.prisma` and client calls | Tables, and which function reads or writes them, such as `prisma.blogPost.findMany()`. Clients generated into your project (the Prisma 7 default) are followed too |
+| TypeORM entities, Mongoose, SQLAlchemy and SQLModel models | The same, such as `select(User)` or `this.users.save()` |
+| Known packages | Outside services such as Resend, Stripe, OpenAI or Clerk, databases reached through Drizzle, Neon, Supabase or Kysely, and validation libraries such as zod |
+| `fetch`, axios, `<Link>`, `router.push`, `redirect` | Calls to your own routes, with their HTTP method, and to outside hosts |
+| `process.env.NAME` | The names of the settings each path reads |
+
+</details>
+
+<details>
+<summary><b>What proven, possible and unknown mean</b></summary>
+
+| State | Meaning | Example |
+|---|---|---|
+| **Proven** (solid wire) | Read directly from the code or a framework convention. | `fetch("/api/contact")` |
+| **Possible** (dashed wire) | The code hints at a link it cannot confirm. | ``fetch(`${BASE}/api/health`)`` |
+| **Unknown** (note) | The scan knows it cannot tell. | `fetch(url)`, `prisma[name].findMany()`, raw SQL tables |
+
+"No known database library is reached" only appears when the whole path was traced, nothing on it was left unknown, and no layout around the page is proven to reach a database. Databases are recognised through the tables above and a fixed list of libraries in [`packages.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/src/scan/packages.ts), so one reached through any other library is missed.
+
+</details>
+
+<details>
+<summary><b>How files are grouped</b></summary>
+
+Groups come from fixed rules, so the same project always gives the same result:
+
+1. Pages and API routes are grouped by the first named segment of their URL, so `/blog/[slug]` joins `blog`. In a back end, a folder or file named after that segment joins it too, so `services/user.service.ts` joins `users`.
+2. `components/<name>/` and `lib/<name>/` join the group called `<name>`.
+3. A file in a generic folder joins a feature of the same name, so `lib/validations/contact.ts` joins `contact`.
+4. Database clients and schemas form `Database`. Scripts and config files get their own groups.
+5. Anything else stays `Unclassified`. A visible gap is more honest than a confident wrong guess.
+
+</details>
+
+## Contributing
+
+Bug reports are welcome, above all a link on the map that is wrong or missing. [Open an issue](https://github.com/rayansekkatkr/wiredmap/issues) with the few lines of code that cause it.
+
+To work on wiredmap itself:
+
+```bash
+git clone https://github.com/rayansekkatkr/wiredmap
+cd wiredmap
+npm ci
+npm run typecheck   # Strict TypeScript
+npm test            # Test suite
+npm run build       # Builds dist/
+node dist/cli.js map /path/to/project
+npm run eval -- <path-to-repo> eval/portfolio2.truth.json
+npm run eval:frameworks   # Fetches nine public projects
+```
+
+The truth file is pinned to one commit of `portfolio2`, and the check stops if the repository is at another commit. CI fetches that exact commit. See [`.github/workflows/ci.yml`](https://github.com/rayansekkatkr/wiredmap/blob/main/.github/workflows/ci.yml).
+
+The reasoning behind the main choices is in [`docs/decisions.md`](https://github.com/rayansekkatkr/wiredmap/blob/main/docs/decisions.md).
+
+<details>
+<summary><b>Project structure</b></summary>
 
 ```
 src/
@@ -254,6 +330,7 @@ src/
     files.ts        Finds files, skips secrets, reads Git information
     next.ts         Next.js conventions and route matching
     server.ts       Express and NestJS routes
+    shared.ts       Values kept on the app or the request
     orm.ts          TypeORM and Mongoose rules
     python.ts       FastAPI routes, SQLAlchemy tables and Python links
     pythonTree.ts   Reads the Python syntax tree
@@ -271,25 +348,7 @@ eval/               Accuracy checks and hand-written expectations
 docs/decisions.md   Why the project is built this way
 ```
 
-## Development
-
-To work on wiredmap itself:
-
-```bash
-git clone https://github.com/rayansekkatkr/wiredmap
-cd wiredmap
-npm ci
-npm run typecheck   # Strict TypeScript
-npm test            # Test suite
-npm run build       # Builds dist/
-node dist/cli.js map /path/to/project
-npm run eval -- <path-to-repo> eval/portfolio2.truth.json
-npm run eval:frameworks   # Fetches six public projects
-```
-
-The truth file is pinned to one commit of `portfolio2`, and the check stops if the repository is at another commit. CI fetches that exact commit. See [`.github/workflows/ci.yml`](https://github.com/rayansekkatkr/wiredmap/blob/main/.github/workflows/ci.yml).
-
-The reasoning behind the main choices is in [`docs/decisions.md`](https://github.com/rayansekkatkr/wiredmap/blob/main/docs/decisions.md).
+</details>
 
 ## Roadmap
 

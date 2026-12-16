@@ -19,9 +19,13 @@ interface Project {
   path?: string;
   routesFrom?: string;
   routes?: string[];
+  /** An OpenAPI file in the repository, for a project that documents only its public routes. */
+  openapi?: string;
   /** Routes that exist in the code and that the authors' list leaves out. */
   undocumented?: string[];
   traces?: Record<string, Record<string, string[]>>;
+  /** Outside services each route reaches, checked by hand against the source. */
+  services?: Record<string, string[]>;
 }
 
 const projects = JSON.parse(readFileSync(join(import.meta.dirname, "frameworks.json"), "utf8")) as Project[];
@@ -43,22 +47,38 @@ function fetchProject({ repository, commit }: Project): string {
 /** `/users/:id`, `/users/{user_id}` and `/users/[id]` are the same address. */
 const plain = (address: string) => address.replace(/:\w+|\{[^}]+\}|\[[^\]]+\]/g, "{}");
 
+/** The routes an OpenAPI file lists. */
+function readOpenApi(file: string): string[] {
+  const { paths } = JSON.parse(readFileSync(file, "utf8")) as { paths: Record<string, object> };
+  return Object.entries(paths).flatMap(([address, item]) =>
+    Object.keys(item)
+      .filter((key) => /^(get|post|put|patch|delete)$/.test(key))
+      .map((method) => plain(`${method.toUpperCase()} ${address.replace(/(.)\/$/, "$1")}`))
+  );
+}
+
 let problems = 0;
 const total = { routes: 0, found: 0, extra: 0, traces: 0, right: 0 };
 for (const project of projects) {
-  const { graph } = scanProject(join(fetchProject(project), project.path ?? ""));
+  const folder = join(fetchProject(project), project.path ?? "");
+  const { graph } = scanProject(folder);
   const scanned = new Set(graph.routes.flatMap((route) => route.handlers.map((handler) => plain(`${handler.method} ${route.url}`))));
-  const expected = project.routes ?? [];
+  const expected = project.openapi ? readOpenApi(join(folder, project.openapi)) : (project.routes ?? []);
   const missed = expected.filter((route) => !scanned.has(route));
   const invented = project.routes ? [...scanned].filter((route) => !expected.includes(route) && !project.undocumented?.includes(route)) : [];
   const wrong = Object.entries(project.traces ?? {}).filter(([label, tables]) => {
     const flow = graph.flows.find((item) => item.label === label);
     return JSON.stringify(flow?.touches.models.map(({ name, ops }) => [name, ops]).sort()) !== JSON.stringify(Object.entries(tables).sort());
   });
-  const traces = Object.keys(project.traces ?? {}).length;
+  for (const [label, services] of Object.entries(project.services ?? {})) {
+    const found = graph.flows.find((item) => item.label === label)?.touches.services ?? [];
+    if (JSON.stringify(found) !== JSON.stringify(services)) wrong.push([label, { services }]);
+  }
+  const traces = Object.keys(project.traces ?? {}).length + Object.keys(project.services ?? {}).length;
   console.log(`${project.repository}${project.path ? ` (${project.path})` : ""}: ${graph.project.frameworks.join(", ")}, ${graph.stats.filesAnalysed} files in ${graph.stats.scanMs} ms`);
   if (project.routes) console.log(`  routes: ${expected.length - missed.length} of ${expected.length} found, ${invented.length} invented`);
-  if (traces > 0) console.log(`  traces: ${traces - wrong.length} of ${traces} reach exactly the right tables`);
+  if (project.openapi) console.log(`  routes: ${expected.length - missed.length} of ${expected.length} found, plus ${scanned.size - expected.length} the file leaves out`);
+  if (traces > 0) console.log(`  traces: ${traces - wrong.length} of ${traces} reach exactly the right tables or services`);
   for (const route of missed) console.log(`  missed: ${route}`);
   for (const route of invented) console.log(`  invented: ${route}`);
   for (const [label, tables] of wrong) console.log(`  wrong trace: ${label}, expected ${JSON.stringify(tables)}`);

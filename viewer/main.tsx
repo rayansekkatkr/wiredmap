@@ -341,6 +341,16 @@ function terminalWire(id: string): string {
   return id.startsWith("model:") || id === "database:raw" ? "data" : "external";
 }
 
+/** As many names as fit in a block, and how many are left. */
+function namesThatFit(names: string[], room: number): string {
+  let shown = 0;
+  for (let length = 0; shown < names.length; shown++) {
+    length += (names[shown] as string).length + 2;
+    if (length > room && shown > 0) break;
+  }
+  return shown === names.length ? names.join(", ") : `${names.slice(0, shown).join(", ")} and ${names.length - shown} more`;
+}
+
 function applicationSketch(go: (view: View) => void): Sketch {
   const bundles = aggregate(layerOfEndpoint);
   const used = new Set(LAYER_ORDER.filter((layer) => {
@@ -353,8 +363,8 @@ function applicationSketch(go: (view: View) => void): Sketch {
       const modules = graph.modules.filter((module) => module.layer === layer);
       const fileCount = graph.files.filter((file) => file.layer === layer).length;
       let sub = plural(fileCount, "file");
-      if (layer === "external") sub = graph.services.map((service) => service.label).join(", ") || "None found";
-      if (layer === "data" && graph.models.length) sub = `${plural(graph.models.length, "table")}: ${graph.models.map((model) => model.name).join(", ")}`;
+      if (layer === "external") sub = namesThatFit(graph.services.map((service) => service.label), 48) || "None found";
+      if (layer === "data" && graph.models.length) sub = `${plural(graph.models.length, "table")}: ${namesThatFit(graph.models.map((model) => model.name), 38)}`;
       else if (modules.length) sub = `${plural(fileCount, "file")} in ${plural(modules.length, "group")}`;
       return { id: layer, title: LAYER_LABEL[layer], sub, wire: layer, width: 230, height: 72, onOpen: () => go({ type: "map", layer }) };
     }),
@@ -652,7 +662,7 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
     <>
       <div>
         <h2 className="is-code">
-          {flow.label}
+          {shownLabel(flow)}
           <LegacyTag route={route} />
         </h2>
         {route?.prefixUnknown ? <p className="kicker">The start of this address could not be read, so the real one may be longer.</p> : null}
@@ -1034,6 +1044,14 @@ function hasOutcome(flow: Flow): boolean {
   return flow.touches.models.length > 0 || flow.touches.services.length > 0 || flow.touches.externalHosts.length > 0 || flow.touches.rawSql;
 }
 
+/** `GET …/{id}` when the start of the address is missing, with the file when that would fit several routes. */
+function shownLabel(flow: Flow): string {
+  if (!routeById.get(flow.routeId)?.prefixUnknown) return flow.label;
+  const label = flow.label.replace(/\/|$/, (found) => `…${found}`);
+  const twin = graph.flows.some((other) => other !== flow && other.label === flow.label);
+  return twin ? `${label} (${(routeById.get(flow.routeId)?.file ?? "").split("/").slice(-2).join("/")})` : label;
+}
+
 function outcomeText(flow: Flow): string {
   const items = [...flow.touches.models.map((model) => model.name), ...flow.touches.services, ...flow.touches.externalHosts, ...(flow.touches.rawSql ? ["Raw SQL"] : [])];
   return items.join(", ");
@@ -1044,7 +1062,7 @@ function FlowButton({ flow, current, onOpen }: { flow: Flow; current: boolean; o
     <li>
       <button type="button" className="rail-item" aria-current={current} onClick={onOpen}>
         <span className="route">
-          {flow.label}
+          {shownLabel(flow)}
           <LegacyTag route={routeById.get(flow.routeId)} />
         </span>
         {hasOutcome(flow) ? <span className="touches">{outcomeText(flow)}</span> : null}
@@ -1115,7 +1133,7 @@ function App() {
             <option value="map">Application map</option>
             {graph.flows.map((candidate) => (
               <option key={candidate.id} value={`flow:${candidate.id}`}>
-                {candidate.label}
+                {shownLabel(candidate)}
               </option>
             ))}
           </select>
@@ -1132,7 +1150,7 @@ function App() {
               <FlowButton key={candidate.id} flow={candidate} current={view.type === "flow" && view.id === candidate.id} onOpen={() => go({ type: "flow", id: candidate.id })} />
             ))}
           </ul>
-          {withOutcome.length === 0 ? <p className="empty-note">No request reaches a database or an outside service.</p> : null}
+          {withOutcome.length === 0 ? <p className="empty-note">{graph.flows.every((candidate) => candidate.databaseFreeConfirmed) ? "No request reaches a known database or outside service." : "No request is proven to reach a database or an outside service, but some paths could not be read in full."}</p> : null}
         </div>
         {others.length > 0 ? (
           <details>
@@ -1175,7 +1193,7 @@ function App() {
           {flow ? (
             <>
               <span className="sep">/</span>
-              <span className="here code">{flow.label}</span>
+              <span className="here code">{shownLabel(flow)}</span>
             </>
           ) : null}
         </div>

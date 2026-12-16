@@ -189,7 +189,9 @@ export function traceFlow(input: TraceInput): Flow {
     }
   }
 
-  const unknowns = input.unknowns.filter((note) => reached.has(note.owner));
+  // What could not be read in a file can concern any part of it.
+  const filesReached = new Set([...reached].filter((id) => id.includes("#")).map(fileOf));
+  const unknowns = input.unknowns.filter((note) => reached.has(note.owner) || (note.reason === "unreadable-code" && filesReached.has(note.file)));
 
   const touches = collectTouches(reached, adjacency, input.services);
   const around = input.around.map(({ entry, role }) => {
@@ -260,7 +262,8 @@ export function buildFlows(
     if (route.kind === "metadata") continue;
     for (const { method, entries, file, around } of route.handlers) {
       const label = method ? `${method} ${route.url}` : route.url;
-      flows.push(traceFlow({ ...common, id: label, label, routeId: route.id, ...(method ? { method, methods: route.handlers.map((handler) => handler.method as string) } : {}), entries, around, routeFile: file }));
+      const id = method ? `${method} ${route.id.slice("route:".length)}` : label;
+      flows.push(traceFlow({ ...common, id, label, routeId: route.id, ...(method ? { method, methods: route.handlers.map((handler) => handler.method as string) } : {}), entries, around, routeFile: file }));
     }
   }
   const weight = (flow: Flow) => (flow.touches.models.length > 0 || flow.touches.services.length > 0 || flow.touches.externalHosts.length > 0 || flow.touches.rawSql ? 0 : 1);
@@ -279,7 +282,8 @@ export function computeFacts(
   for (const edge of edges) (everyEdge.outgoing.get(edge.from) ?? everyEdge.outgoing.set(edge.from, []).get(edge.from))?.push(edge);
   const possiblyReached = reachableFrom([...appReached], everyEdge);
   const modelsNotUsedByApp: Facts["modelsNotUsedByApp"] = [];
-  for (const model of models) {
+  // Without any route, "no route reaches it" would be true of every table and say nothing.
+  for (const model of routes.length > 0 ? models : []) {
     const users = edges.filter((edge) => edge.to === model.id && edge.state === "proven");
     if (users.some((edge) => possiblyReached.has(edge.from))) continue;
     modelsNotUsedByApp.push({ model: model.name, usedBy: [...new Set(users.map((edge) => edge.evidence.file))].sort() });

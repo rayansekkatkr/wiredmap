@@ -184,7 +184,7 @@ code, .code { font-family: var(--font-code); font-size: 0.82em; overflow-wrap: a
 .block.is-ghost { border-style: dashed; background: transparent; }
 .block .title { font-weight: 600; font-size: 14px; line-height: 1.2; overflow-wrap: anywhere; }
 .block .title.is-code { font-family: var(--font-code); font-weight: 400; font-size: 12.5px; }
-.block .sub { font-size: 12.5px; color: var(--muted); line-height: 1.25; overflow-wrap: anywhere; }
+.block .sub { font-size: 12.5px; color: var(--muted); line-height: 1.25; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .wire-interface { --wire: var(--wire-interface); }
 .wire-api { --wire: var(--wire-api); }
 .wire-logic { --wire: var(--wire-logic); }
