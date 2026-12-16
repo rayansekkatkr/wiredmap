@@ -1,0 +1,1 @@
+{ "name": "claims-app", "private": true, "dependencies": { "@acme/db": "workspace:*" } }

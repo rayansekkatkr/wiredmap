@@ -41,11 +41,11 @@ Pick a page or API route to see the path the code takes, down to the tables and 
 
 ![A traced API route, with evidence for each link](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/request-flow.png)
 
-In this example, the scan proves that `POST /api/contact` validates its input with zod, builds two versions of an email, and sends it through Resend. It also confirms that this path never touches the database, and that nothing in the repository calls the route.
+In this example, the scan proves that `POST /api/contact` validates its input with zod, builds two versions of an email, and sends it through Resend. It also finds no known database library on this path, with nothing left unknown, and that nothing in the repository calls the route.
 
 ### Plain-language explanations
 
-Each file, group and request can carry a short explanation written by your coding agent, for someone who cannot read code. When a file changes, its old explanation is dropped instead of quietly becoming wrong.
+Each file, group and request can carry a short explanation written by your coding agent, for someone who cannot read code. When a file changes, its old explanation is dropped instead of quietly becoming wrong, and so is the text of every group and request that goes through it.
 
 ### Worth checking
 
@@ -125,21 +125,21 @@ flowchart LR
 
 ### What the scanner reads
 
-Files come from `git ls-files`, or from a walk that respects `.gitignore` when there is no Git repository. The scanner then reads:
+Files come from `git ls-files`, including new files you have not committed yet, or from a walk that respects `.gitignore` when there is no Git repository. The scanner then reads:
 
 | Source | What it learns |
 |---|---|
 | `app/` folder conventions | Pages, API routes and their HTTP methods, layouts, metadata routes, and route groups such as `(legacy)` |
 | Imports and exports | Links between functions, followed through barrel files and path aliases such as `@/lib/...` |
 | JSX and call sites | Which function calls or shows what, and on which line |
-| `prisma/*.prisma` and client calls | Tables, and which function reads or writes them, such as `prisma.blogPost.findMany()` |
-| Known packages | Outside services such as Resend, Stripe, OpenAI or Clerk, and validation libraries such as zod |
-| `fetch`, axios, `<Link>`, `router.push`, `redirect` | Calls to your own routes and to outside hosts |
+| `prisma/*.prisma` and client calls | Tables, and which function reads or writes them, such as `prisma.blogPost.findMany()`. Clients generated into your project (the Prisma 7 default) are followed too |
+| Known packages | Outside services such as Resend, Stripe, OpenAI or Clerk, databases reached through Drizzle, Neon, Supabase or Kysely, and validation libraries such as zod |
+| `fetch`, axios, `<Link>`, `router.push`, `redirect` | Calls to your own routes, with their HTTP method, and to outside hosts |
 | `process.env.NAME` | The names of the settings each path reads |
 
 ### Links between functions, not files
 
-If a route imports one helper from a file, it does not inherit the database queries of that file's other functions. This is what makes a statement like "this path never touches the database" defensible. The scanner attributes each usage to its enclosing top-level declaration, then follows those links from each route's entry point.
+If a route imports one helper from a file, it does not inherit the database queries of that file's other functions. This is what makes a statement like "no known database library is reached on this path" defensible. The scanner attributes each usage to its enclosing top-level declaration, then follows those links from each route's entry point.
 
 Working on the syntax tree also removes a whole class of false positives. For example, code samples stored inside a string, such as blog post content in a seed file, are correctly ignored. A text search would report them as real queries and imports.
 
@@ -151,7 +151,7 @@ Working on the syntax tree also removes a whole class of false positives. For ex
 | **Possible** (dashed wire) | The code hints at a link it cannot confirm. | ``fetch(`${BASE}/api/health`)`` |
 | **Unknown** (note) | The scan knows it cannot tell. | `fetch(url)`, `prisma[name].findMany()`, raw SQL tables |
 
-"No database access" only appears when the whole path was traced and nothing on it was left unknown.
+"No known database library is reached" only appears when the whole path was traced, nothing on it was left unknown, and no layout around the page is proven to reach a database. Databases are recognised through Prisma and a fixed list of libraries in [`packages.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/src/scan/packages.ts), so one reached through any other library is missed.
 
 ### How files are grouped
 
@@ -178,7 +178,7 @@ npm run eval -- <path-to-repo> [truth-file.json]
 | Imports compared with TypeScript's `preProcessFile` | 100% recall, 100% precision | 99.6% recall, 100% precision |
 | Proven links whose cited line contains the claimed name | 183 of 183 | 2,913 of 2,913 |
 
-A test suite also covers deliberate traps in [`test/fixtures/trap-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file.
+A test suite also covers deliberate traps in [`test/fixtures/trap-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file. A second fixture, [`claims-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/claims-app), holds paths that reach a database in ways that are easy to miss.
 
 Read these numbers as a regression baseline, not a general accuracy claim. They come from two repositories by the same author, the hand-written sample is small, and it was written while the scanner was being built. The last check confirms that a line mentions the claimed name, which is weaker than confirming the whole link.
 
@@ -188,9 +188,9 @@ Read these numbers as a regression baseline, not a general accuracy claim. They 
 - **Your project is only read.** Output goes to `.wiredmap` or to the folder you choose.
 - **Secrets are skipped.** `.env` files and private keys are never read, even when committed.
 - **Values are not stored.** The scan keeps environment variable names only, and strips query strings from URLs.
-- **The map contains no source code.** Line references link to GitHub at the scanned commit.
+- **The map contains no source code.** Line references link to GitHub at the scanned commit. Files with uncommitted changes get no link, because their lines may differ.
 - **The map cannot call out.** Libraries and fonts are bundled into the file, and its Content-Security-Policy blocks network requests.
-- **Agent text is checked.** `render` rejects explanations for files outside the scan and text shaped like a credential.
+- **Agent text is checked.** `render` drops explanations for anything outside the scan, and refuses text shaped like a credential.
 
 Explanations and file paths do end up in `map.html`, so read it before sharing it.
 
@@ -198,10 +198,11 @@ Explanations and file paths do end up in `map.html`, so read it before sharing i
 
 - Next.js App Router only. A Pages Router folder and parallel or intercepting routes are reported as not analysed.
 - Only Prisma queries are traced to tables. Other database clients appear as a service, and raw SQL is not parsed.
-- A Prisma client passed as a function parameter is not followed.
+- A Prisma client passed to other code is followed only into parameters typed as a Prisma client. Elsewhere it is noted as unknown.
+- A monorepo is scanned one app at a time. Packages from the same workspace are noted as unknown.
 - CommonJS modules are tracked per file rather than per function.
 - Links built at runtime stay possible or unknown.
-- A 300-file project takes about 12 seconds to scan.
+- A 300-file project takes a few seconds to scan.
 
 ## Project structure
 
@@ -222,7 +223,7 @@ src/
     index.ts        Runs the full scan
 viewer/             The map interface (React Flow and dagre)
 skills/wiredmap/    The Agent Skill
-test/               Test suite and trap fixture
+test/               Test suite and fixtures
 eval/               Accuracy checks and hand-written expectations
 docs/decisions.md   Why the project is built this way
 ```

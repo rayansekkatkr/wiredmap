@@ -57,9 +57,12 @@ function terminalLabel(id: string): string {
   return id;
 }
 
+const changedFiles = new Set(graph.project.changedFiles);
+
 function sourceLink(file: string, line?: number): string | null {
   const { repoUrl, commit } = graph.project;
-  if (!repoUrl || !commit) return null;
+  // A link to the commit would show other code than what was scanned.
+  if (!repoUrl || !commit || changedFiles.has(file)) return null;
   const path = file.split("/").map(encodeURIComponent).join("/");
   return `${repoUrl}/blob/${commit}/${path}${line ? `#L${line}` : ""}`;
 }
@@ -636,6 +639,10 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
   const route = routeById.get(flow.routeId);
   const ordered = [...flow.links].sort((a, b) => (a.evidence.file === b.evidence.file ? a.evidence.line - b.evidence.line : 0));
   const stepLabel = (id: string) => flow.steps.find((step) => step.id === id)?.label ?? id;
+  const touchesDatabase = flow.touches.models.length > 0 || flow.touches.rawSql || graph.services.some((service) => service.category === "database" && flow.touches.services.includes(service.label));
+  const layouts = flow.layouts
+    .map((layout) => ({ ...layout, reaches: [...layout.models.map((model) => `the ${model} table`), ...(layout.rawSql ? ["raw SQL"] : []), ...layout.services] }))
+    .filter((layout) => layout.reaches.length > 0 || layout.hasUnknowns);
   return (
     <>
       <div>
@@ -664,10 +671,25 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
               Calls <strong>{host}</strong>
             </li>
           ))}
-          {flow.databaseFreeConfirmed ? <li>No database access found on this path, and nothing on it was left unknown.</li> : null}
-          {!flow.databaseFreeConfirmed && flow.touches.models.length === 0 && !flow.touches.rawSql ? <li>No database access found, but part of this path could not be analysed.</li> : null}
+          {flow.databaseFreeConfirmed ? <li>No known database library is reached on this path, and nothing on it was left unknown.</li> : null}
+          {!touchesDatabase && flow.unknowns.length > 0 ? <li>No database access found, but part of this path could not be analysed.</li> : null}
+          {!touchesDatabase && !flow.databaseFreeConfirmed && flow.unknowns.length === 0 ? <li>No database access found in this page&apos;s own code, but a layout around it uses one.</li> : null}
         </ul>
       </Section>
+      {layouts.length > 0 ? (
+        <Section title="Layouts around it">
+          <ul className="facts">
+            {layouts.map((layout) => (
+              <li key={layout.file}>
+                <button type="button" className="link-button" onClick={() => select({ type: "file", path: layout.file })}>
+                  {shortFile(layout.file)}
+                </button>{" "}
+                {layout.reaches.length > 0 ? `reaches ${layout.reaches.join(", ")}` : "could not be fully analysed"}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      ) : null}
       {flow.links.length > 0 ? (
         <Section title="Evidence for each link">
           <ul className="facts">
@@ -1075,6 +1097,7 @@ function App() {
         <p>
           {plural(graph.stats.filesAnalysed, "file")}, {plural(graph.stats.edgesProven, "proven link")}, {graph.stats.unknowns} unknown
           {commit ? `, commit ${commit}` : ""}
+          {changedFiles.size > 0 ? ` with ${plural(changedFiles.size, "uncommitted file")}` : ""}
         </p>
       </header>
       <nav className="rail" aria-label="Views">

@@ -131,6 +131,8 @@ export interface Edge {
   evidence: Evidence;
   /** The operation or imported name, e.g. `findMany`. Never source text or a value. */
   detail?: string;
+  /** HTTP method of a request to a route. Absent when the code does not settle it. */
+  method?: string;
 }
 
 export type UnknownReason =
@@ -139,6 +141,7 @@ export type UnknownReason =
   | "unresolved-import"
   | "dynamic-model-access"
   | "unknown-model"
+  | "client-passed"
   | "raw-sql"
   | "dynamic-navigation"
   | "unsupported-router"
@@ -184,6 +187,8 @@ export interface Flow {
   unknowns: UnknownNote[];
   /** Proven callers from inside the repository. */
   callers: Evidence[];
+  /** What the layouts around a page reach. They run too, but are not part of the page's own path. */
+  layouts: { file: string; models: string[]; services: string[]; rawSql: boolean; hasUnknowns: boolean }[];
   /** Places that might call this route but could not be proven. */
   possibleCallers: Evidence[];
   touches: {
@@ -194,8 +199,9 @@ export interface Flow {
     rawSql: boolean;
   };
   /**
-   * True only if the trace found no database access AND nothing in the trace
-   * was left unknown. Otherwise the viewer says it could not conclude.
+   * True only if the trace found no database access, nothing in the trace was
+   * left unknown, and no layout around the page is proven to reach a database.
+   * Database means Prisma or a library listed in packages.ts.
    */
   databaseFreeConfirmed: boolean;
 }
@@ -228,6 +234,8 @@ export interface Graph {
     commit: string | null;
     /** `https://github.com/owner/repo`, used for deep links. Never contains credentials. */
     repoUrl: string | null;
+    /** Files that differ from `commit`, so their lines may not match it. */
+    changedFiles: string[];
     framework: string;
     /** Limits that apply to this scan, shown to the reader. */
     limits: string[];
@@ -253,13 +261,13 @@ export interface Graph {
   facts: Facts;
 }
 
-/** What the agent writes. Plain-language text, tied to the file hash it was written against. */
+/** What the agent writes. Plain-language text, tied to a hash of the code it was written against. */
 export interface Explanations {
   schemaVersion: number;
   language: string;
   generatedBy?: string;
   overview?: string;
   files: Record<string, { hash: string; summary: string }>;
-  modules: Record<string, { summary: string }>;
-  flows: Record<string, { summary: string }>;
+  modules: Record<string, { hash: string; summary: string }>;
+  flows: Record<string, { hash: string; summary: string }>;
 }

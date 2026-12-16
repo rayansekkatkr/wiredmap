@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import type { ModelNode } from "../types.js";
 
 /** Reads model blocks without Prisma tooling, so scanning needs no install. */
@@ -21,6 +22,24 @@ export function parsePrismaSchema(file: string, source: string): ModelNode[] {
   }
   return models;
 }
+
+/**
+ * Folders the schema generates its client into. Prisma 7 no longer generates into
+ * node_modules, so apps import the client from their own folder instead of `@prisma/client`.
+ */
+export function generatedClientDirs(file: string, source: string): string[] {
+  const dirs: string[] = [];
+  for (const block of source.matchAll(/^\s*generator\s+\w+\s*\{([^}]*)\}/gm)) {
+    const body = block[1] ?? "";
+    const output = body.match(/^\s*output\s*=\s*"([^"]+)"/m)?.[1];
+    if (!output || posix.isAbsolute(output) || !/^\s*provider\s*=\s*"prisma-client(-js)?"/m.test(body)) continue;
+    const dir = posix.join(posix.dirname(file), output.replace(/\\/g, "/")).replace(/\/$/, "");
+    if (dir !== "." && !dir.startsWith("..")) dirs.push(dir);
+  }
+  return dirs;
+}
+
+export const isInside = (path: string, dirs: string[]) => dirs.some((dir) => path === dir || path.startsWith(`${dir}/`));
 
 /** The client property Prisma generates for a model: `BlogPost` -> `blogPost`. */
 export function delegateName(modelName: string): string {

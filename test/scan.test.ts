@@ -220,9 +220,11 @@ describe("explanations", () => {
     expect(report.stale).toEqual([path]);
     expect(report.clean.files[path]).toBeUndefined();
   });
-  it("rejects files that are not in the scan", () => {
+  it("drops text about files that are not in the scan, without blocking the rest", () => {
     const report = validateExplanations(graph, { ...base(), files: { "lib/made-up.ts": { hash: "x", summary: "Invented" } } });
-    expect(report.errors[0]).toContain("not in the scan");
+    expect(report.errors).toEqual([]);
+    expect(report.notInScan).toEqual(["lib/made-up.ts"]);
+    expect(report.clean.files["lib/made-up.ts"]).toBeUndefined();
   });
   it("rejects text that looks like a credential", () => {
     const report = validateExplanations(graph, { ...base(), overview: "Uses key sk_live_abcdefghijkl1234" });

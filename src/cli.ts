@@ -33,8 +33,12 @@ function parseArguments(argv: string[]): Options | null {
   let language = "en";
   for (let index = 0; index < rest.length; index++) {
     const argument = rest[index] as string;
-    if (argument === "--out") out = rest[++index];
-    else if (argument === "--language") language = rest[++index] ?? "en";
+    if (argument === "--out" || argument === "--language") {
+      const value = rest[++index];
+      if (!value || value.startsWith("-")) return null;
+      if (argument === "--out") out = value;
+      else language = value;
+    }
     else if (argument.startsWith("-")) return null;
     else path = argument;
   }
@@ -42,9 +46,20 @@ function parseArguments(argv: string[]): Options | null {
   return { command, path: root, out: resolve(out ?? join(root, ".wiredmap")), language };
 }
 
+/** A problem the person can fix, shown without a stack trace. */
+class InputError extends Error {}
+
+function readJson(file: string): unknown {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new InputError(`${file} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 function readExplanations(directory: string, language: string): unknown {
   const file = join(directory, "explanations.json");
-  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : emptyExplanations(language);
+  return existsSync(file) ? readJson(file) : emptyExplanations(language);
 }
 
 function runScan(options: Options): Graph {
@@ -56,6 +71,7 @@ function runScan(options: Options): Graph {
   writeFileSync(join(options.out, "explain-todo.json"), JSON.stringify(todo, null, 2));
   const { stats } = graph;
   console.log(`Scanned ${stats.filesAnalysed} files in ${stats.scanMs} ms: ${graph.routes.length} routes, ${graph.models.length} models, ${graph.services.length} services, ${stats.edgesProven} proven links, ${stats.unknowns} unknowns.`);
+  if (graph.routes.length === 0) console.log(`Note: ${graph.project.limits[0]}`);
   console.log(`To explain: ${todo.files.length} files, ${todo.modules.length} modules, ${todo.flows.length} flows.`);
   console.log(`Wrote ${join(options.out, "graph.json")}`);
   return graph;
@@ -67,14 +83,19 @@ function runRender(options: Options): boolean {
     console.error(`No scan found at ${graphFile}. Run "wiredmap scan" first.`);
     return false;
   }
-  const graph = JSON.parse(readFileSync(graphFile, "utf8")) as Graph;
+  const graph = readJson(graphFile) as Graph;
+  if (graph.tool?.version !== TOOL_VERSION) {
+    console.error(`${graphFile} was written by another version of wiredmap. Run "wiredmap scan" again.`);
+    return false;
+  }
   const report = validateExplanations(graph, readExplanations(options.out, options.language));
   if (report.errors.length > 0) {
     console.error(`explanations.json has ${report.errors.length} problem(s):`);
     for (const error of report.errors) console.error(`  - ${error}`);
     return false;
   }
-  if (report.stale.length > 0) console.log(`Dropped ${report.stale.length} stale explanation(s) because the files changed: ${report.stale.join(", ")}`);
+  if (report.stale.length > 0) console.log(`Dropped ${report.stale.length} explanation(s) whose hash does not match the current code: ${report.stale.join(", ")}`);
+  if (report.notInScan.length > 0) console.log(`Dropped ${report.notInScan.length} explanation(s) about something that is not in the scan: ${report.notInScan.join(", ")}`);
   const clean: Explanations = report.clean;
   const output = join(options.out, "map.html");
   writeFileSync(output, renderHtml(graph, clean, loadViewerAssets()));
@@ -121,4 +142,10 @@ function main(): number {
   }
 }
 
-process.exitCode = main();
+try {
+  process.exitCode = main();
+} catch (error) {
+  if (!(error instanceof InputError)) throw error;
+  console.error(error.message);
+  process.exitCode = 1;
+}

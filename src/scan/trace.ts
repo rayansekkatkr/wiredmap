@@ -60,12 +60,45 @@ function stepFor(
   return { id, type: "symbol", label: name === "default" ? (fileOf(id).split("/").pop() ?? name) : name, file: symbol?.file ?? fileOf(id), line: symbol?.line };
 }
 
+interface Touches {
+  models: Map<string, Set<string>>;
+  services: Set<string>;
+  externalHosts: Set<string>;
+  rawSql: boolean;
+  database: boolean;
+}
+
+/** Everything outside the code that a set of reached symbols touches. */
+function collectTouches(reached: Set<string>, adjacency: Adjacency, services: Map<string, ServiceNode>): Touches {
+  const touches: Touches = { models: new Map(), services: new Set(), externalHosts: new Set(), rawSql: false, database: false };
+  for (const id of reached) {
+    for (const edge of adjacency.outgoing.get(id) ?? []) {
+      if (edge.kind === "reads-model" || edge.kind === "writes-model") {
+        const name = edge.to.slice(6);
+        (touches.models.get(name) ?? touches.models.set(name, new Set()).get(name))?.add(edge.detail ?? "");
+      } else if (edge.kind === "fetches-external") {
+        touches.externalHosts.add(edge.to.slice(9));
+      } else if (edge.kind === "raw-sql") {
+        touches.rawSql = true;
+      } else if (edge.kind === "uses-service") {
+        touches.services.add(services.get(edge.to)?.label ?? edge.to);
+        if (services.get(edge.to)?.category === "database") touches.database = true;
+      }
+    }
+  }
+  if (touches.models.size > 0 || touches.rawSql) touches.database = true;
+  return touches;
+}
+
 interface TraceInput {
   id: string;
   label: string;
   routeId: string;
   method?: string;
   entries: string[];
+  /** Methods the route exports, to tell which one a request without a clear method could mean. */
+  methods?: string[];
+  layouts?: { file: string; entry: string }[];
   edges: Edge[];
   adjacency: Adjacency;
   symbols: Map<string, SymbolNode>;
@@ -154,33 +187,29 @@ export function traceFlow(input: TraceInput): Flow {
 
   const unknowns = input.unknowns.filter((note) => reached.has(note.owner));
 
-  const modelOps = new Map<string, Set<string>>();
-  const touchedServices = new Set<string>();
-  const externalHosts = new Set<string>();
-  let rawSql = false;
-  let hasDatabaseService = false;
-  for (const id of reached) {
-    for (const edge of adjacency.outgoing.get(id) ?? []) {
-      if (edge.kind === "reads-model" || edge.kind === "writes-model") {
-        const name = edge.to.slice(6);
-        (modelOps.get(name) ?? modelOps.set(name, new Set()).get(name))?.add(edge.detail ?? "");
-      } else if (edge.kind === "fetches-external") {
-        externalHosts.add(edge.to.slice(9));
-      } else if (edge.kind === "raw-sql") {
-        rawSql = true;
-      } else if (edge.kind === "uses-service") {
-        touchedServices.add(input.services.get(edge.to)?.label ?? edge.to);
-        if (input.services.get(edge.to)?.category === "database") hasDatabaseService = true;
-      }
-    }
-  }
+  const touches = collectTouches(reached, adjacency, input.services);
+  const layouts = (input.layouts ?? []).map(({ file, entry }) => {
+    const around = reachableFrom([entry], adjacency);
+    const found = collectTouches(around, adjacency, input.services);
+    return {
+      file,
+      models: [...found.models.keys()].sort(),
+      services: [...found.services].sort(),
+      rawSql: found.rawSql,
+      hasUnknowns: input.unknowns.some((note) => around.has(note.owner)),
+      database: found.database,
+    };
+  });
 
   const callers: Evidence[] = [];
   const possibleCallers: Evidence[] = [];
   for (const edge of input.edges) {
     if (edge.to !== input.routeId || edge.evidence.file === input.routeFile) continue;
     if (edge.kind !== "fetches-route" && edge.kind !== "links-to-route") continue;
-    (edge.state === "proven" ? callers : possibleCallers).push(edge.evidence);
+    // A request for another method of the same address does not run this code.
+    if (input.method && edge.method && edge.method !== input.method) continue;
+    const methodSettled = !input.method || edge.method !== undefined || (input.methods?.length ?? 0) <= 1;
+    (edge.state === "proven" && methodSettled ? callers : possibleCallers).push(edge.evidence);
   }
 
   return {
@@ -196,13 +225,14 @@ export function traceFlow(input: TraceInput): Flow {
     unknowns,
     callers,
     possibleCallers,
+    layouts: layouts.map(({ database: _database, ...layout }) => layout),
     touches: {
-      models: [...modelOps].map(([name, ops]) => ({ name, ops: [...ops].sort() })),
-      services: [...touchedServices].sort(),
-      externalHosts: [...externalHosts].sort(),
-      rawSql,
+      models: [...touches.models].map(([name, ops]) => ({ name, ops: [...ops].sort() })),
+      services: [...touches.services].sort(),
+      externalHosts: [...touches.externalHosts].sort(),
+      rawSql: touches.rawSql,
     },
-    databaseFreeConfirmed: modelOps.size === 0 && !rawSql && !hasDatabaseService && unknowns.length === 0,
+    databaseFreeConfirmed: !touches.database && unknowns.length === 0 && !layouts.some((layout) => layout.database),
   };
 }
 
@@ -213,17 +243,18 @@ export function buildFlows(
   symbols: Map<string, SymbolNode>,
   models: Map<string, ModelNode>,
   services: Map<string, ServiceNode>,
-  unknowns: UnknownNote[]
+  unknowns: UnknownNote[],
+  symbolForExport: (file: string, name: string) => string
 ): Flow[] {
   const flows: Flow[] = [];
   const common = { edges, adjacency, symbols, models, services, unknowns };
   for (const route of routes) {
     if (route.kind === "api") {
       for (const method of route.methods) {
-        flows.push(traceFlow({ ...common, id: `${method} ${route.url}`, label: `${method} ${route.url}`, routeId: route.id, method, entries: [`${route.file}#${method}`], routeFile: route.file }));
+        flows.push(traceFlow({ ...common, id: `${method} ${route.url}`, label: `${method} ${route.url}`, routeId: route.id, method, methods: route.methods, entries: [`${route.file}#${method}`], routeFile: route.file }));
       }
     } else if (route.kind === "page") {
-      flows.push(traceFlow({ ...common, id: route.url, label: route.url, routeId: route.id, entries: route.entrySymbols, routeFile: route.file }));
+      flows.push(traceFlow({ ...common, id: route.url, label: route.url, routeId: route.id, entries: route.entrySymbols, layouts: route.layouts.map((file) => ({ file, entry: symbolForExport(file, "default") })), routeFile: route.file }));
     }
   }
   const weight = (flow: Flow) => (flow.touches.models.length > 0 || flow.touches.services.length > 0 || flow.touches.externalHosts.length > 0 || flow.touches.rawSql ? 0 : 1);
