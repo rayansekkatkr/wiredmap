@@ -17,7 +17,7 @@ Create a local, interactive map of the project. The scanner supplies every link 
 
    This reads the project without running its code, and writes to `.wiredmap/`. If the scan finds no routes, say so: it reads those of Next.js, Express, NestJS and FastAPI, and a project built with something else gets a map of its files only. If it names app folders inside a monorepo, run it again on the one the person means.
 
-2. Read `.wiredmap/explain-todo.json`. It lists only what has no up-to-date explanation.
+2. Read `.wiredmap/explain-todo.json`. It lists only what has no up-to-date explanation. When `overview` is true there, the overview is missing or needs another look.
 
 3. Read each listed file, then create or update `.wiredmap/explanations.json`:
 
@@ -27,13 +27,14 @@ Create a local, interactive map of the project. The scanner supplies every link 
      "language": "en",
      "generatedBy": "your model name",
      "overview": "Two or three sentences on what this app does for its users.",
+     "overviewHash": "copy from the todo",
      "files": { "lib/email/resend.ts": { "hash": "copy from the todo", "summary": "..." } },
      "modules": { "module:email": { "hash": "copy from the todo", "summary": "..." } },
      "flows": { "POST /api/contact": { "hash": "copy from the todo", "summary": "..." } }
    }
    ```
 
-   Keep entries that are already there. Copy each `hash` exactly from the todo: it ties the text to that version of the code, and the text is dropped when the code changes or when the hash is missing.
+   Keep entries that are already there. Copy each `hash`, and `overviewHash`, exactly from the todo: it ties the text to that version of the code, and the text is dropped when the code changes or when the hash is missing.
 
 4. Build the page:
 
@@ -51,7 +52,7 @@ Write for someone who built this app with AI and cannot read code.
 
 - Say what the file does for the product, in one or two sentences. "Sends the contact form's message by email" beats "Exports an async function wrapping the SDK".
 - Describe only what you read in the file. If you cannot tell why something exists, say what it does and stop.
-- For a flow, walk through what happens using the steps in the todo, which are listed in the order the code reaches them. You may mention what happens inside those steps, such as rate limiting, but never a link to something that is not listed.
+- For a flow, walk through what happens using the steps in the todo, which are listed as they are written in the code. That is not always the order they run in: a branch may not run, and calls made together have no order. Only say that one thing happens before another when the code shows it. You may mention what happens inside those steps, such as rate limiting, but never a link to something that is not listed.
 - Config files are not listed one by one. Describe them together in their group's summary.
 - Name files and functions only when it helps the reader find something.
 - Use the language in `language`, which defaults to English. Keep code names as they are.

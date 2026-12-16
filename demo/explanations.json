@@ -3,6 +3,7 @@
   "language": "en",
   "generatedBy": "Claude Opus 5.5",
   "overview": "A developer's portfolio site, with a home page in English and Korean and an older blog in French. The home page is built from text kept in the code, while blog articles come from a database. The site can also receive contact messages and send them on by email.",
+  "overviewHash": "7c0f9fa770408e47",
   "files": {
     "app/(legacy)/blog/[slug]/not-found.tsx": {
       "hash": "9e93b2633c1e47e4",
@@ -329,23 +330,23 @@
   },
   "flows": {
     "/blog": {
-      "hash": "e6d8bb0889ec1df6",
+      "hash": "fabd94e6eacabd43",
       "summary": "When someone opens the blog, the page reads the published articles from the database, newest first, and shows them as a list that can be searched and filtered."
     },
     "/blog/[slug]": {
-      "hash": "8d63144afb96fef0",
+      "hash": "078d50c7d32f809c",
       "summary": "When someone opens an article, the page looks up the published article whose French address matches. It does this once for the title and description and once for the content. If nothing matches, the visitor sees a not found message."
     },
     "GET /api/health": {
-      "hash": "e6e7787cf4a2c6c0",
+      "hash": "beb0551bba4c8d85",
       "summary": "When a monitoring tool calls this address, the app sends a minimal question to the database. It answers healthy if the database replies, and unhealthy if not."
     },
     "POST /api/contact": {
-      "hash": "d7c5b3850f9b6392",
+      "hash": "4788a7e6b6fda78c",
       "summary": "When a message arrives, the app first checks that the visitor has not sent too many. It then validates the fields, cleans the text, prepares a designed and a plain version of the email, and sends it through Resend, trying again if that fails. The message is not saved in the database."
     },
     "/[locale]": {
-      "hash": "17841ba98942c92a",
+      "hash": "c579c44c3a021f56",
       "summary": "When someone opens the home page, the app checks that the language is English or Korean, then builds the page from text kept in the code. No known database library is involved, so the page does not depend on the database."
     }
   }

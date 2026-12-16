@@ -5,6 +5,7 @@ export interface ExplainTodo {
   instructions: string;
   language: string;
   overview: boolean;
+  overviewHash: string;
   files: { path: string; hash: string; kind: string; loc: number; exports: string[] }[];
   modules: { id: string; hash: string; label: string; layer: string; files: string[] }[];
   flows: { id: string; hash: string; label: string; steps: string[]; touches: Graph["flows"][number]["touches"] }[];
@@ -19,13 +20,19 @@ function flowNeedsText(flow: Graph["flows"][number]): boolean {
   return flow.links.length > 0 || flow.touches.models.length > 0 || flow.touches.services.length > 0 || flow.touches.externalHosts.length > 0 || flow.touches.rawSql;
 }
 
-/** One hash for a group or a request, which changes when any file behind it does. */
-function fingerprints(graph: Graph): { modules: Map<string, string>; flows: Map<string, string> } {
+/**
+ * One hash for a group or a request, which changes when any file behind it does. A request also depends on the guards,
+ * middleware and layouts around it, and on what it was found to reach. The overview only follows the app's pages,
+ * routes, tables and services, so that fixing a typo does not ask for a new one.
+ */
+function fingerprints(graph: Graph): { overview: string; modules: Map<string, string>; flows: Map<string, string> } {
   const fileHash = new Map(graph.files.map((file) => [file.path, file.hash]));
   const combine = (paths: Iterable<string>) => hashContent([...new Set(paths)].sort().map((path) => `${path}:${fileHash.get(path) ?? ""}`).join("\n"));
+  const overview = [...graph.routes.map((route) => `route:${route.url}`), ...graph.models.map((model) => `model:${model.name}`), ...graph.services.map((service) => `service:${service.label}`)];
   return {
+    overview: hashContent([...new Set(overview)].sort().join("\n")),
     modules: new Map(graph.modules.map((module) => [module.id, combine(module.files)])),
-    flows: new Map(graph.flows.map((flow) => [flow.id, combine(flow.steps.flatMap((step) => step.file ?? []))])),
+    flows: new Map(graph.flows.map((flow) => [flow.id, hashContent([combine([...flow.steps.flatMap((step) => step.file ?? []), ...flow.around.map((item) => item.file)]), JSON.stringify(flow.touches), JSON.stringify(flow.around), flow.unknowns.length, flow.allSteps ?? 0].join("\n"))])),
   };
 }
 
@@ -35,9 +42,10 @@ export function buildTodo(graph: Graph, existing: Explanations): ExplainTodo {
   const explainable = graph.files.filter((file) => file.kind !== "config");
   return {
     instructions:
-      "Copy each hash exactly: it ties the text to this version of the code. Read each listed file, then write one or two plain sentences saying what it does for the product, for someone who cannot read code. Describe only what the code shows. Never invent links between files: the map's links come from the scanner. Flow steps are listed in the order the code reaches them. Config files are not listed one by one: describe them together in their group's summary.",
+      "Copy each hash exactly: it ties the text to this version of the code. Read each listed file, then write one or two plain sentences saying what it does for the product, for someone who cannot read code. Describe only what the code shows. Never invent links between files: the map's links come from the scanner. Flow steps are listed as they are written in the code, from the entry point. That is not always the order they run in: a branch may not run, and calls made together have no order. Only say that one thing happens before another when the code shows it. Config files are not listed one by one: describe them together in their group's summary.",
     language: existing.language,
-    overview: !existing.overview,
+    overview: !existing.overview || existing.overviewHash !== current.overview,
+    overviewHash: current.overview,
     files: explainable
       .filter((file) => existing.files[file.path]?.hash !== file.hash)
       .map(({ path, hash, kind, loc, exports }) => ({ path, hash, kind, loc, exports })),
@@ -89,9 +97,14 @@ export function validateExplanations(graph: Graph, input: unknown): ValidationRe
   const clean = emptyExplanations(typeof raw.language === "string" ? raw.language : "en");
   if (raw.schemaVersion !== SCHEMA_VERSION) errors.push(`schemaVersion must be ${SCHEMA_VERSION}`);
   if (typeof raw.generatedBy === "string") clean.generatedBy = raw.generatedBy.slice(0, 80);
-  if (raw.overview !== undefined && checkText("overview", raw.overview, errors)) clean.overview = raw.overview;
-
   const current = fingerprints(graph);
+  // An overview written before it had a hash is kept, and the agent is asked to check it.
+  if (raw.overview !== undefined && raw.overviewHash !== undefined && raw.overviewHash !== current.overview) stale.push("overview");
+  else if (raw.overview !== undefined && checkText("overview", raw.overview, errors)) {
+    clean.overview = raw.overview;
+    if (raw.overviewHash !== undefined) clean.overviewHash = raw.overviewHash;
+  }
+
   const sections = [
     { name: "files", hashes: new Map(graph.files.map((file) => [file.path, file.hash])) },
     { name: "modules", hashes: current.modules },
