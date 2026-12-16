@@ -1,7 +1,7 @@
 {
   "name": "@rayansekkat/wiredmap",
   "version": "0.2.0",
-  "description": "See how your AI-built Next.js app is actually wired: a local, evidence-backed architecture map with a file:line reference behind every link.",
+  "description": "See how your AI-built app is actually wired: a local, evidence-backed architecture map of Next.js, Express, NestJS and FastAPI projects, with a file:line reference behind every link.",
   "license": "MIT",
   "author": "Rayan Sekkat",
   "repository": {
@@ -14,6 +14,9 @@
   },
   "keywords": [
     "nextjs",
+    "express",
+    "nestjs",
+    "fastapi",
     "architecture",
     "static-analysis",
     "code-map",
@@ -41,9 +44,11 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "eval": "tsx eval/run.ts",
+    "eval:frameworks": "tsx eval/frameworks.ts",
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
+    "@lezer/python": "^1.1.22",
     "ignore": "^7.0.0",
     "ts-morph": "^28.0.0"
   },
@@ -51,6 +56,7 @@
     "@dagrejs/dagre": "^1.1.4",
     "@fontsource/barlow": "^5.3.0",
     "@fontsource/jetbrains-mono": "^5.3.0",
+    "@lezer/common": "^1.5.7",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

@@ -2,9 +2,9 @@
 
 [![npm](https://img.shields.io/npm/v/@rayansekkat/wiredmap)](https://www.npmjs.com/package/@rayansekkat/wiredmap) [![CI](https://github.com/rayansekkatkr/wiredmap/actions/workflows/ci.yml/badge.svg)](https://github.com/rayansekkatkr/wiredmap/actions/workflows/ci.yml)
 
-See how your AI-built Next.js app is actually wired.
+See how your AI-built app is actually wired.
 
-wiredmap scans a Next.js project and turns it into an interactive map: what the app is made of, what happens on each route, and what each file does in plain language. Every solid wire on the map points to the file and line of code that proves it. When the scan cannot prove a link, the map says so.
+wiredmap scans a Next.js, Express, NestJS or FastAPI project and turns it into an interactive map: what the app is made of, what happens on each route, and what each file does in plain language. Every solid wire on the map points to the file and line of code that proves it. When the scan cannot prove a link, the map says so.
 
 **[Open the live demo](https://rayansekkatkr.github.io/wiredmap/)**: the map of a real portfolio site, with nothing to install.
 
@@ -62,7 +62,7 @@ These are leads, not verdicts. An outside client or a link built at runtime is i
 
 ## Getting started
 
-You need Node.js 20 or later. The project you scan does not need its dependencies installed.
+You need Node.js 20 or later, even to scan a Python project. The project you scan does not need its dependencies installed.
 
 Scan a project and build the map, with no AI and no API key:
 
@@ -125,16 +125,31 @@ flowchart LR
     G --> H[map.html]
 ```
 
+### What it supports
+
+| Framework | Routes | What runs around a route | Tables |
+|---|---|---|---|
+| Next.js, App Router | `app/` pages and API routes | Layouts | Prisma, TypeORM, Mongoose |
+| Next.js, Pages Router | `pages/` and `pages/api/` | `_app` | Prisma, TypeORM, Mongoose |
+| Express | `app.get(...)`, `router.route(...)`, routers mounted with `use` | Middleware registered before the route | Prisma, TypeORM, Mongoose |
+| NestJS | Controllers, global prefix, versions | Guards, interceptors, pipes and middleware | Prisma, TypeORM, Mongoose |
+| FastAPI | `@router.get(...)`, `include_router`, `add_api_route` | Middleware and shared dependencies | SQLAlchemy, SQLModel |
+
+Other databases, such as Drizzle, Supabase, MongoDB drivers or asyncpg, appear as a service rather than table by table. One repository can hold a TypeScript front end and a Python back end: a `fetch` in one is linked to the route in the other. Other JavaScript, TypeScript and Python projects still get their files, links and services, without routes to follow.
+
 ### What the scanner reads
 
 Files come from `git ls-files`, including new files you have not committed yet, or from a walk that respects `.gitignore` when there is no Git repository. The scanner then reads:
 
 | Source | What it learns |
 |---|---|
-| `app/` folder conventions | Pages, API routes and their HTTP methods, layouts, metadata routes, and route groups such as `(legacy)` |
-| Imports and exports | Links between functions, followed through barrel files and path aliases such as `@/lib/...` |
+| `app/` and `pages/` folder conventions | Pages, API routes and their HTTP methods, layouts, metadata routes, and route groups such as `(legacy)` |
+| Calls and decorators of Express, NestJS and FastAPI | The full address of each route, through every router it is mounted on |
+| `this.users.find()`, `Depends(get_db)` | Injected services, followed method by method |
+| Imports and exports | Links between functions, followed through barrel files and path aliases such as `@/lib/...`. CommonJS `require` and Python imports work the same way |
 | JSX and call sites | Which function calls or shows what, and on which line |
 | `prisma/*.prisma` and client calls | Tables, and which function reads or writes them, such as `prisma.blogPost.findMany()`. Clients generated into your project (the Prisma 7 default) are followed too |
+| TypeORM entities, Mongoose, SQLAlchemy and SQLModel models | The same, such as `select(User)` or `this.users.save()` |
 | Known packages | Outside services such as Resend, Stripe, OpenAI or Clerk, databases reached through Drizzle, Neon, Supabase or Kysely, and validation libraries such as zod |
 | `fetch`, axios, `<Link>`, `router.push`, `redirect` | Calls to your own routes, with their HTTP method, and to outside hosts |
 | `process.env.NAME` | The names of the settings each path reads |
@@ -153,13 +168,13 @@ Working on the syntax tree also removes a whole class of false positives. For ex
 | **Possible** (dashed wire) | The code hints at a link it cannot confirm. | ``fetch(`${BASE}/api/health`)`` |
 | **Unknown** (note) | The scan knows it cannot tell. | `fetch(url)`, `prisma[name].findMany()`, raw SQL tables |
 
-"No known database library is reached" only appears when the whole path was traced, nothing on it was left unknown, and no layout around the page is proven to reach a database. Databases are recognised through Prisma and a fixed list of libraries in [`packages.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/src/scan/packages.ts), so one reached through any other library is missed.
+"No known database library is reached" only appears when the whole path was traced, nothing on it was left unknown, and no layout around the page is proven to reach a database. Databases are recognised through the tables above and a fixed list of libraries in [`packages.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/src/scan/packages.ts), so one reached through any other library is missed.
 
 ### How files are grouped
 
 Groups come from fixed rules, so the same project always gives the same result:
 
-1. Pages and API routes are grouped by the first named segment of their URL, so `/blog/[slug]` joins `blog`.
+1. Pages and API routes are grouped by the first named segment of their URL, so `/blog/[slug]` joins `blog`. In a back end, a folder or file named after that segment joins it too, so `services/user.service.ts` joins `users`.
 2. `components/<name>/` and `lib/<name>/` join the group called `<name>`.
 3. A file in a generic folder joins a feature of the same name, so `lib/validations/contact.ts` joins `contact`.
 4. Database clients and schemas form `Database`. Scripts and config files get their own groups.
@@ -178,11 +193,28 @@ npm run eval -- <path-to-repo> [truth-file.json]
 | Hand-written links to data, services, validation and routes | 12 of 12 found, 0 invented | Not annotated |
 | Hand-written expectations for request traces and leads | 40 of 40 | Not annotated |
 | Imports compared with TypeScript's `preProcessFile` | 100% recall, 100% precision | 99.6% recall, 100% precision |
-| Proven links whose cited line contains the claimed name | 183 of 183 | 2,913 of 2,913 |
+| Proven links whose cited line contains the claimed name | 179 of 179 | 1,902 of 1,904 |
 
-A test suite also covers deliberate traps in [`test/fixtures/trap-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file. A second fixture, [`claims-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/claims-app), holds paths that reach a database in ways that are easy to miss.
+Back ends are measured on projects by other authors, at a fixed commit:
 
-Read these numbers as a regression baseline, not a general accuracy claim. They come from two repositories by the same author, the hand-written sample is small, and it was written while the scanner was being built. The last check confirms that a line mentions the claimed name, which is weaker than confirming the whole link.
+```bash
+npm run eval:frameworks
+```
+
+| Project | Routes the authors document | Traces checked by hand |
+|---|---|---|
+| [full-stack-fastapi-template](https://github.com/fastapi/full-stack-fastapi-template) (FastAPI, SQLModel) | 23 of 23 found | 15 of 15 |
+| [fastapi-realworld-example-app](https://github.com/nsidnev/fastapi-realworld-example-app) (FastAPI, asyncpg) | 19 of 19 found | |
+| [node-express-boilerplate](https://github.com/hagopj13/node-express-boilerplate) (Express, Mongoose) | 13 of 13 found | |
+| [node-express-realworld-example-app](https://github.com/gothinkster/node-express-realworld-example-app) (Express, Prisma) | 19 of 19 found | 11 of 11 |
+| [nestjs-realworld-example-app](https://github.com/lujakob/nestjs-realworld-example-app) (NestJS, TypeORM) | No list to compare with | 11 of 11 |
+| [prisma-examples](https://github.com/prisma/prisma-examples), `orm/nest` (NestJS, Prisma) | 9 of 9 found | |
+
+The documented routes come from API clients, Swagger comments, a Postman collection and README files, not from wiredmap. Three more routes were found that the documentation leaves out, and all three are in the code. A trace counts as right when it reaches exactly the tables, with exactly the operations, that the source shows. Python imports are also compared with CPython's own parser: both agree on every import of the two FastAPI projects.
+
+A test suite also covers deliberate traps in [`test/fixtures/trap-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file. A second fixture, [`claims-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/claims-app), holds paths that reach a database in ways that are easy to miss. There is one more for each framework.
+
+Read these numbers as a regression baseline, not a general accuracy claim. The samples are small, and they were written while the scanner was being built. The projects by other authors are well-known examples, which tend to be tidier than most code. The last check confirms that a line mentions the claimed name, which is weaker than confirming the whole link.
 
 ## Privacy and safety
 
@@ -198,11 +230,15 @@ Explanations and file paths do end up in `map.html`, so read it before sharing i
 
 ## Current limits
 
-- Next.js App Router only. A Pages Router folder and parallel or intercepting routes are reported as not analysed.
-- Only Prisma queries are traced to tables. Other database clients appear as a service, and raw SQL is not parsed.
+- Parallel and intercepting routes in the Next.js App Router are reported as not analysed.
+- Fastify, Hono, Koa, Flask and Django routes are not read.
+- GraphQL resolvers, queues and scheduled jobs are followed for reach, but not shown as requests.
+- Raw SQL is not parsed. In Python, rows loaded through a relationship, and changes saved only by `commit()`, are not tied to a table.
+- When NestJS could inject one of several classes, both stay possible.
+- An address built at runtime is left out, and the map says how many are.
+- `.vue`, `.svelte` and `.astro` files are not read.
 - A Prisma client passed to other code is followed only into parameters typed as a Prisma client. Elsewhere it is noted as unknown.
 - A monorepo is scanned one app at a time. Packages from the same workspace are noted as unknown.
-- CommonJS modules are tracked per file rather than per function.
 - Links built at runtime stay possible or unknown.
 - A 300-file project takes a few seconds to scan.
 
@@ -216,7 +252,11 @@ src/
   render.ts         Builds the single-file HTML page
   scan/
     files.ts        Finds files, skips secrets, reads Git information
-    next.ts         App Router conventions and route matching
+    next.ts         Next.js conventions and route matching
+    server.ts       Express and NestJS routes
+    orm.ts          TypeORM and Mongoose rules
+    python.ts       FastAPI routes, SQLAlchemy tables and Python links
+    pythonTree.ts   Reads the Python syntax tree
     prismaSchema.ts Reads models from Prisma schemas
     packages.ts     Known outside services and validation libraries
     analyze.ts      Syntax tree analysis: the links and their evidence
@@ -244,6 +284,7 @@ npm test            # Test suite
 npm run build       # Builds dist/
 node dist/cli.js map /path/to/project
 npm run eval -- <path-to-repo> eval/portfolio2.truth.json
+npm run eval:frameworks   # Fetches six public projects
 ```
 
 The truth file is pinned to one commit of `portfolio2`, and the check stops if the repository is at another commit. CI fetches that exact commit. See [`.github/workflows/ci.yml`](https://github.com/rayansekkatkr/wiredmap/blob/main/.github/workflows/ci.yml).

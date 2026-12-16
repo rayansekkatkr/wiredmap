@@ -5,13 +5,17 @@ import { join, relative, sep } from "node:path";
 import ignore from "ignore";
 
 export const CODE_EXTENSIONS = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
-const ALWAYS_IGNORED_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", "out", "coverage", ".turbo", ".vercel"]);
+const ALWAYS_IGNORED_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", "out", "coverage", ".turbo", ".vercel", "venv", ".venv", "__pycache__", "site-packages", ".tox", ".mypy_cache"]);
 /** Secrets and generated output never reach the parser, even when committed by mistake. */
 const NEVER_READ = /(^|\/)\.env(\.|$)|\.(pem|key|p12|pfx)$|(^|\/)(id_rsa|id_ed25519)$/;
 
 export interface DiscoveredFiles {
+  /** JavaScript and TypeScript. */
   code: string[];
+  python: string[];
   prismaSchemas: string[];
+  /** Interface files in a format that is not read, such as `.vue`. They may use code that then looks unused. */
+  unreadInterfaces: number;
   ignoredCount: number;
 }
 
@@ -72,38 +76,45 @@ function walk(root: string): string[] {
 export function discoverFiles(root: string): DiscoveredFiles {
   const all = gitFiles(root) ?? walk(root);
   const code: string[] = [];
+  const python: string[] = [];
   const prismaSchemas: string[] = [];
   let ignoredCount = 0;
+  let unreadInterfaces = 0;
   for (const path of all) {
+    if (/\.(vue|svelte|astro)$/.test(path)) unreadInterfaces++;
     const inIgnoredDir = path.split("/").slice(0, -1).some((segment) => ALWAYS_IGNORED_DIRS.has(segment));
     if (inIgnoredDir || NEVER_READ.test(path)) {
       ignoredCount++;
     } else if (CODE_EXTENSIONS.test(path) && !path.endsWith(".d.ts")) {
       if (isRegularFile(join(root, path))) code.push(path);
       else ignoredCount++;
+    } else if (path.endsWith(".py") && isRegularFile(join(root, path))) {
+      python.push(path);
     } else if (path.endsWith(".prisma") && isRegularFile(join(root, path))) {
       prismaSchemas.push(path);
     } else {
       ignoredCount++;
     }
   }
-  return { code: code.sort(), prismaSchemas: prismaSchemas.sort(), ignoredCount };
+  return { code: code.sort(), python: python.sort(), prismaSchemas: prismaSchemas.sort(), unreadInterfaces, ignoredCount };
 }
 
 export function hashContent(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 16);
 }
 
-/** Dependencies that live in the same monorepo. Their code sits outside the scanned folder. */
-export function workspacePackages(root: string): Set<string> {
+/** Names listed in package.json. `workspace` holds those that live in the same monorepo, outside the scanned folder. */
+export function packageDependencies(root: string): { all: Set<string>; workspace: Set<string> } {
   const file = join(root, "package.json");
-  if (!isRegularFile(file)) return new Set();
+  const none = { all: new Set<string>(), workspace: new Set<string>() };
+  if (!isRegularFile(file)) return none;
   try {
     const manifest = JSON.parse(readFileSync(file, "utf8")) as Record<string, Record<string, unknown> | undefined>;
     const dependencies = Object.entries({ ...manifest.devDependencies, ...manifest.dependencies });
-    return new Set(dependencies.filter(([, version]) => typeof version === "string" && /^(workspace:|file:|link:|portal:|\*$)/.test(version)).map(([name]) => name));
+    const workspace = dependencies.filter(([, version]) => typeof version === "string" && /^(workspace:|file:|link:|portal:|\*$)/.test(version));
+    return { all: new Set(dependencies.map(([name]) => name)), workspace: new Set(workspace.map(([name]) => name)) };
   } catch {
-    return new Set();
+    return none;
   }
 }
 

@@ -59,7 +59,7 @@ describe("a path is never called database-free when it is not", () => {
   it("reports what a layout reaches, apart from the page's own path", () => {
     const plain = flow("/plain");
     expect(plain.touches.models).toEqual([]);
-    expect(plain.layouts.find((layout) => layout.file === "app/(shell)/layout.tsx")?.models).toEqual(["User"]);
+    expect(plain.around.find((layout) => layout.file === "app/(shell)/layout.tsx")?.models).toEqual(["User"]);
     expect(plain.databaseFreeConfirmed).toBe(false);
   });
   it("still confirms a path that reaches no database", () => {

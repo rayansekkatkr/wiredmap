@@ -1,0 +1,7 @@
+model Log {
+  id Int @id
+}
+
+model Unused {
+  id Int @id
+}

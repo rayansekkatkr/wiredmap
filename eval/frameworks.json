@@ -1,0 +1,396 @@
+[
+  {
+    "repository": "fastapi/full-stack-fastapi-template",
+    "commit": "a79cf1cd4c4b3884b24a9361844726736ae423fb",
+    "path": "backend",
+    "routesFrom": "The API client in frontend/src/client/sdk.gen.ts, which FastAPI's own route list generates",
+    "routes": [
+      "DELETE /api/v1/items/{}",
+      "DELETE /api/v1/users/me",
+      "DELETE /api/v1/users/{}",
+      "GET /api/v1/items",
+      "GET /api/v1/items/{}",
+      "GET /api/v1/users",
+      "GET /api/v1/users/me",
+      "GET /api/v1/users/{}",
+      "GET /api/v1/utils/health-check",
+      "PATCH /api/v1/users/me",
+      "PATCH /api/v1/users/me/password",
+      "PATCH /api/v1/users/{}",
+      "POST /api/v1/items",
+      "POST /api/v1/login/access-token",
+      "POST /api/v1/login/test-token",
+      "POST /api/v1/password-recovery-html-content/{}",
+      "POST /api/v1/password-recovery/{}",
+      "POST /api/v1/private/users",
+      "POST /api/v1/reset-password",
+      "POST /api/v1/users",
+      "POST /api/v1/users/signup",
+      "POST /api/v1/utils/test-email",
+      "PUT /api/v1/items/{}"
+    ],
+    "traces": {
+      "DELETE /api/v1/items/{id}": {
+        "Item": [
+          "delete",
+          "get"
+        ],
+        "User": [
+          "get"
+        ]
+      },
+      "DELETE /api/v1/users/me": {
+        "User": [
+          "delete",
+          "get"
+        ]
+      },
+      "DELETE /api/v1/users/{user_id}": {
+        "User": [
+          "delete",
+          "get"
+        ],
+        "Item": [
+          "delete"
+        ]
+      },
+      "GET /api/v1/items": {
+        "Item": [
+          "select",
+          "select_from"
+        ],
+        "User": [
+          "get"
+        ]
+      },
+      "GET /api/v1/items/{id}": {
+        "Item": [
+          "get"
+        ],
+        "User": [
+          "get"
+        ]
+      },
+      "GET /api/v1/users": {
+        "User": [
+          "get",
+          "select",
+          "select_from"
+        ]
+      },
+      "GET /api/v1/users/me": {
+        "User": [
+          "get"
+        ]
+      },
+      "GET /api/v1/users/{user_id}": {
+        "User": [
+          "get"
+        ]
+      },
+      "PATCH /api/v1/users/me": {
+        "User": [
+          "add",
+          "get",
+          "select"
+        ]
+      },
+      "PATCH /api/v1/users/me/password": {
+        "User": [
+          "add",
+          "get"
+        ]
+      },
+      "PATCH /api/v1/users/{user_id}": {
+        "User": [
+          "add",
+          "get",
+          "select"
+        ]
+      },
+      "POST /api/v1/items": {
+        "Item": [
+          "add"
+        ],
+        "User": [
+          "get"
+        ]
+      },
+      "POST /api/v1/users": {
+        "User": [
+          "add",
+          "get",
+          "select"
+        ]
+      },
+      "POST /api/v1/users/signup": {
+        "User": [
+          "add",
+          "select"
+        ]
+      },
+      "PUT /api/v1/items/{id}": {
+        "Item": [
+          "add",
+          "get"
+        ],
+        "User": [
+          "get"
+        ]
+      }
+    }
+  },
+  {
+    "repository": "nsidnev/fastapi-realworld-example-app",
+    "commit": "029eb7781c60d5f563ee8990a0cbfb79b244538c",
+    "routesFrom": "The Postman collection in postman/",
+    "routes": [
+      "DELETE /api/articles/{}",
+      "DELETE /api/articles/{}/comments/{}",
+      "DELETE /api/articles/{}/favorite",
+      "DELETE /api/profiles/{}/follow",
+      "GET /api/articles",
+      "GET /api/articles/feed",
+      "GET /api/articles/{}",
+      "GET /api/articles/{}/comments",
+      "GET /api/profiles/{}",
+      "GET /api/tags",
+      "GET /api/user",
+      "POST /api/articles",
+      "POST /api/articles/{}/comments",
+      "POST /api/articles/{}/favorite",
+      "POST /api/profiles/{}/follow",
+      "POST /api/users",
+      "POST /api/users/login",
+      "PUT /api/articles/{}",
+      "PUT /api/user"
+    ]
+  },
+  {
+    "repository": "hagopj13/node-express-boilerplate",
+    "commit": "179ae84efec61b14206d0305d941daed6c6d07f9",
+    "routesFrom": "The Swagger comments above each route",
+    "routes": [
+      "DELETE /v1/users/{}",
+      "GET /v1/users",
+      "GET /v1/users/{}",
+      "PATCH /v1/users/{}",
+      "POST /v1/auth/forgot-password",
+      "POST /v1/auth/login",
+      "POST /v1/auth/logout",
+      "POST /v1/auth/refresh-tokens",
+      "POST /v1/auth/register",
+      "POST /v1/auth/reset-password",
+      "POST /v1/auth/send-verification-email",
+      "POST /v1/auth/verify-email",
+      "POST /v1/users"
+    ],
+    "undocumented": [
+      "GET /v1/docs",
+      "OPTIONS /*"
+    ]
+  },
+  {
+    "repository": "gothinkster/node-express-realworld-example-app",
+    "commit": "30b68e1e881462b2f4164ea09ab4c4f5699c7b0b",
+    "routesFrom": "The @route comments above each route, with two misspelt addresses corrected",
+    "routes": [
+      "DELETE /api/articles/{}",
+      "DELETE /api/articles/{}/comments/{}",
+      "DELETE /api/articles/{}/favorite",
+      "DELETE /api/profiles/{}/follow",
+      "GET /api/articles",
+      "GET /api/articles/feed",
+      "GET /api/articles/{}",
+      "GET /api/articles/{}/comments",
+      "GET /api/profiles/{}",
+      "GET /api/tags",
+      "GET /api/user",
+      "POST /api/articles",
+      "POST /api/articles/{}/comments",
+      "POST /api/articles/{}/favorite",
+      "POST /api/profiles/{}/follow",
+      "POST /api/users",
+      "POST /api/users/login",
+      "PUT /api/articles/{}",
+      "PUT /api/user"
+    ],
+    "undocumented": [
+      "GET /"
+    ],
+    "traces": {
+      "DELETE /api/articles/:slug": {
+        "Article": [
+          "delete",
+          "findFirst"
+        ]
+      },
+      "DELETE /api/articles/:slug/comments/:id": {
+        "Comment": [
+          "delete",
+          "findFirst"
+        ]
+      },
+      "DELETE /api/articles/:slug/favorite": {
+        "Article": [
+          "update"
+        ]
+      },
+      "GET /api/articles": {
+        "Article": [
+          "count",
+          "findMany"
+        ]
+      },
+      "GET /api/articles/:slug": {
+        "Article": [
+          "findUnique"
+        ]
+      },
+      "GET /api/articles/:slug/comments": {
+        "Article": [
+          "findUnique"
+        ]
+      },
+      "GET /api/articles/feed": {
+        "Article": [
+          "count",
+          "findMany"
+        ]
+      },
+      "POST /api/articles": {
+        "Article": [
+          "create",
+          "findUnique"
+        ]
+      },
+      "POST /api/articles/:slug/comments": {
+        "Article": [
+          "findUnique"
+        ],
+        "Comment": [
+          "create"
+        ]
+      },
+      "POST /api/articles/:slug/favorite": {
+        "Article": [
+          "update"
+        ]
+      },
+      "PUT /api/articles/:slug": {
+        "Article": [
+          "findFirst",
+          "update"
+        ]
+      }
+    }
+  },
+  {
+    "repository": "lujakob/nestjs-realworld-example-app",
+    "commit": "c1c2cc4e448b279ff083272df1ac50d20c3304fa",
+    "traces": {
+      "DELETE /api/articles/:slug": {
+        "ArticleEntity": [
+          "delete"
+        ]
+      },
+      "DELETE /api/articles/:slug/comments/:id": {
+        "ArticleEntity": [
+          "findOne",
+          "save"
+        ],
+        "Comment": [
+          "delete",
+          "findOne"
+        ]
+      },
+      "DELETE /api/articles/:slug/favorite": {
+        "ArticleEntity": [
+          "findOne",
+          "save"
+        ],
+        "UserEntity": [
+          "findOne",
+          "save"
+        ]
+      },
+      "GET /api/articles": {
+        "ArticleEntity": [
+          "createQueryBuilder"
+        ],
+        "UserEntity": [
+          "findOne"
+        ]
+      },
+      "GET /api/articles/:slug": {
+        "ArticleEntity": [
+          "findOne"
+        ]
+      },
+      "GET /api/articles/:slug/comments": {
+        "ArticleEntity": [
+          "findOne"
+        ]
+      },
+      "GET /api/articles/feed": {
+        "FollowsEntity": [
+          "find"
+        ],
+        "ArticleEntity": [
+          "createQueryBuilder"
+        ]
+      },
+      "POST /api/articles": {
+        "ArticleEntity": [
+          "save"
+        ],
+        "UserEntity": [
+          "findOne",
+          "save"
+        ]
+      },
+      "POST /api/articles/:slug/comments": {
+        "ArticleEntity": [
+          "findOne",
+          "save"
+        ],
+        "Comment": [
+          "save"
+        ]
+      },
+      "POST /api/articles/:slug/favorite": {
+        "ArticleEntity": [
+          "findOne",
+          "save"
+        ],
+        "UserEntity": [
+          "findOne",
+          "save"
+        ]
+      },
+      "PUT /api/articles/:slug": {
+        "ArticleEntity": [
+          "findOne",
+          "save"
+        ]
+      }
+    }
+  },
+  {
+    "repository": "prisma/prisma-examples",
+    "commit": "b8732b161e856fd79a1822f04640c095161ab13a",
+    "path": "orm/nest",
+    "routesFrom": "The requests in orm/nest/README.md",
+    "routes": [
+      "DELETE /post/{}",
+      "GET /feed",
+      "GET /post/{}",
+      "GET /user/{}/drafts",
+      "GET /users",
+      "POST /post",
+      "POST /signup",
+      "PUT /post/{}/views",
+      "PUT /publish/{}"
+    ]
+  }
+]

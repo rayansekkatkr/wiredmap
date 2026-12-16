@@ -1,14 +1,18 @@
-import type { Edge, EdgeKind, Evidence, Facts, FileNode, Flow, FlowLink, FlowStep, ModelNode, RouteNode, ServiceNode, SymbolNode, UnknownNote } from "../types.js";
-import { MODULE_SYMBOL } from "./analyze.js";
+import type { AroundRef, Edge, EdgeKind, Evidence, Facts, FileNode, Flow, FlowLink, FlowStep, ModelNode, RouteNode, ServiceNode, SymbolNode, UnknownNote } from "../types.js";
+
+/** Holds code that runs when a file is imported. */
+export const MODULE_SYMBOL = "<module>";
 
 const TRAVERSED: ReadonlySet<EdgeKind> = new Set(["calls", "renders", "references", "instantiates", "dynamic-import", "side-effect-import", "reexports"]);
 const TERMINAL: ReadonlySet<EdgeKind> = new Set(["reads-model", "writes-model", "raw-sql", "uses-service", "uses-validation", "fetches-external"]);
 
 export interface Adjacency {
   outgoing: Map<string, Edge[]>;
+  /** Files whose top-level code starts a server. It runs once, so a request does not go through it. */
+  startupFiles: Set<string>;
 }
 
-export function buildAdjacency(edges: Edge[]): Adjacency {
+export function buildAdjacency(edges: Edge[], startupFiles: Set<string> = new Set()): Adjacency {
   const outgoing = new Map<string, Edge[]>();
   for (const edge of edges) {
     if (edge.state !== "proven") continue;
@@ -17,7 +21,7 @@ export function buildAdjacency(edges: Edge[]): Adjacency {
     else outgoing.set(edge.from, [edge]);
   }
   for (const list of outgoing.values()) list.sort((a, b) => a.evidence.line - b.evidence.line);
-  return { outgoing };
+  return { outgoing, startupFiles };
 }
 
 const fileOf = (symbolId: string) => symbolId.slice(0, symbolId.lastIndexOf("#"));
@@ -33,7 +37,7 @@ export function reachableFrom(entries: string[], adjacency: Adjacency): Set<stri
     const current = stack.pop() as string;
     if (seen.has(current)) continue;
     seen.add(current);
-    if (current.includes("#")) push(`${fileOf(current)}#${MODULE_SYMBOL}`);
+    if (current.includes("#") && !adjacency.startupFiles.has(fileOf(current))) push(`${fileOf(current)}#${MODULE_SYMBOL}`);
     for (const edge of adjacency.outgoing.get(current) ?? []) {
       if (TRAVERSED.has(edge.kind)) push(edge.to);
     }
@@ -57,7 +61,7 @@ function stepFor(
   if (id.startsWith("external:")) return { id, type: "external", label: id.slice(9) };
   const symbol = symbols.get(id);
   const name = symbol?.name ?? id.slice(id.lastIndexOf("#") + 1);
-  return { id, type: "symbol", label: name === "default" ? (fileOf(id).split("/").pop() ?? name) : name, file: symbol?.file ?? fileOf(id), line: symbol?.line };
+  return { id, type: "symbol", label: name === "default" ? (fileOf(id).split("/").pop() ?? name) : name.replace(/^default\./, ""), file: symbol?.file ?? fileOf(id), line: symbol?.line };
 }
 
 interface Touches {
@@ -98,7 +102,7 @@ interface TraceInput {
   entries: string[];
   /** Methods the route exports, to tell which one a request without a clear method could mean. */
   methods?: string[];
-  layouts?: { file: string; entry: string }[];
+  around: AroundRef[];
   edges: Edge[];
   adjacency: Adjacency;
   symbols: Map<string, SymbolNode>;
@@ -188,15 +192,20 @@ export function traceFlow(input: TraceInput): Flow {
   const unknowns = input.unknowns.filter((note) => reached.has(note.owner));
 
   const touches = collectTouches(reached, adjacency, input.services);
-  const layouts = (input.layouts ?? []).map(({ file, entry }) => {
-    const around = reachableFrom([entry], adjacency);
-    const found = collectTouches(around, adjacency, input.services);
+  const around = input.around.map(({ entry, role }) => {
+    const reachedAround = reachableFrom([entry], adjacency);
+    const found = collectTouches(reachedAround, adjacency, input.services);
+    const symbol = input.symbols.get(entry);
+    const name = symbol?.name ?? entry.slice(entry.lastIndexOf("#") + 1);
     return {
-      file,
+      label: role === "layout" ? fileOf(entry) : name,
+      role,
+      file: fileOf(entry),
+      ...(symbol ? { line: symbol.line } : {}),
       models: [...found.models.keys()].sort(),
       services: [...found.services].sort(),
       rawSql: found.rawSql,
-      hasUnknowns: input.unknowns.some((note) => around.has(note.owner)),
+      hasUnknowns: input.unknowns.some((note) => reachedAround.has(note.owner)),
       database: found.database,
     };
   });
@@ -207,8 +216,8 @@ export function traceFlow(input: TraceInput): Flow {
     if (edge.to !== input.routeId || edge.evidence.file === input.routeFile) continue;
     if (edge.kind !== "fetches-route" && edge.kind !== "links-to-route") continue;
     // A request for another method of the same address does not run this code.
-    if (input.method && edge.method && edge.method !== input.method) continue;
-    const methodSettled = !input.method || edge.method !== undefined || (input.methods?.length ?? 0) <= 1;
+    if (input.method && input.method !== "ANY" && edge.method && edge.method !== input.method) continue;
+    const methodSettled = !input.method || input.method === "ANY" || edge.method !== undefined || (input.methods?.length ?? 0) <= 1;
     (edge.state === "proven" && methodSettled ? callers : possibleCallers).push(edge.evidence);
   }
 
@@ -225,14 +234,14 @@ export function traceFlow(input: TraceInput): Flow {
     unknowns,
     callers,
     possibleCallers,
-    layouts: layouts.map(({ database: _database, ...layout }) => layout),
+    around: around.map(({ database: _database, ...item }) => item),
     touches: {
       models: [...touches.models].map(([name, ops]) => ({ name, ops: [...ops].sort() })),
       services: [...touches.services].sort(),
       externalHosts: [...touches.externalHosts].sort(),
       rawSql: touches.rawSql,
     },
-    databaseFreeConfirmed: !touches.database && unknowns.length === 0 && !layouts.some((layout) => layout.database),
+    databaseFreeConfirmed: !touches.database && unknowns.length === 0 && !around.some((item) => item.database),
   };
 }
 
@@ -243,18 +252,15 @@ export function buildFlows(
   symbols: Map<string, SymbolNode>,
   models: Map<string, ModelNode>,
   services: Map<string, ServiceNode>,
-  unknowns: UnknownNote[],
-  symbolForExport: (file: string, name: string) => string
+  unknowns: UnknownNote[]
 ): Flow[] {
   const flows: Flow[] = [];
   const common = { edges, adjacency, symbols, models, services, unknowns };
   for (const route of routes) {
-    if (route.kind === "api") {
-      for (const method of route.methods) {
-        flows.push(traceFlow({ ...common, id: `${method} ${route.url}`, label: `${method} ${route.url}`, routeId: route.id, method, methods: route.methods, entries: [`${route.file}#${method}`], routeFile: route.file }));
-      }
-    } else if (route.kind === "page") {
-      flows.push(traceFlow({ ...common, id: route.url, label: route.url, routeId: route.id, entries: route.entrySymbols, layouts: route.layouts.map((file) => ({ file, entry: symbolForExport(file, "default") })), routeFile: route.file }));
+    if (route.kind === "metadata") continue;
+    for (const { method, entries, file, around } of route.handlers) {
+      const label = method ? `${method} ${route.url}` : route.url;
+      flows.push(traceFlow({ ...common, id: label, label, routeId: route.id, ...(method ? { method, methods: route.handlers.map((handler) => handler.method as string) } : {}), entries, around, routeFile: file }));
     }
   }
   const weight = (flow: Flow) => (flow.touches.models.length > 0 || flow.touches.services.length > 0 || flow.touches.externalHosts.length > 0 || flow.touches.rawSql ? 0 : 1);
@@ -268,10 +274,14 @@ export function computeFacts(
   edges: Edge[],
   appReached: Set<string>
 ): Facts {
+  // A table behind a possible link is not a lead: the code may well reach it.
+  const everyEdge = { outgoing: new Map<string, Edge[]>(), startupFiles: new Set<string>() };
+  for (const edge of edges) (everyEdge.outgoing.get(edge.from) ?? everyEdge.outgoing.set(edge.from, []).get(edge.from))?.push(edge);
+  const possiblyReached = reachableFrom([...appReached], everyEdge);
   const modelsNotUsedByApp: Facts["modelsNotUsedByApp"] = [];
   for (const model of models) {
     const users = edges.filter((edge) => edge.to === model.id && edge.state === "proven");
-    if (users.some((edge) => appReached.has(edge.from))) continue;
+    if (users.some((edge) => possiblyReached.has(edge.from))) continue;
     modelsNotUsedByApp.push({ model: model.name, usedBy: [...new Set(users.map((edge) => edge.evidence.file))].sort() });
   }
   const callsOf = (routeId: string) => {
@@ -287,6 +297,8 @@ export function computeFacts(
     if (route.kind === "api") apiRoutesWithoutCaller.push({ route: route.url, possibleCallers: possible });
     else pagesWithoutInboundLink.push({ route: route.url, possibleLinks: possible });
   }
+  // Nothing in a backend on its own calls its routes, so listing every one would hide the real leads.
+  if (!routes.some((route) => route.kind === "page")) apiRoutesWithoutCaller.length = 0;
   return {
     filesWithoutReference: files.filter((file) => file.reach === "none").map((file) => file.path),
     filesOnlyReferenced: files.filter((file) => file.reach === "referenced").map((file) => file.path),

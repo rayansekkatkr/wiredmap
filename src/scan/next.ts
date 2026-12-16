@@ -1,8 +1,10 @@
-import type { FileKind, RouteNode } from "../types.js";
+import type { FileKind, RouteHandler, RouteNode } from "../types.js";
 
-const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+export const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 const METADATA_FILES = /^(sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image)\.(ts|tsx|js|jsx)$/;
 const SPECIAL_FILES = /^(not-found|global-not-found|error|global-error|loading|template|default|forbidden|unauthorized)\.(ts|tsx|js|jsx)$/;
+/** Exports Next.js calls for a page in `pages/`. */
+const PAGES_ENTRY_EXPORTS = ["default", "getServerSideProps", "getStaticProps", "getStaticPaths"];
 const PAGE_ENTRY_EXPORTS = ["default", "generateMetadata", "generateStaticParams", "generateViewport"];
 
 export function findAppDir(files: string[]): string | null {
@@ -36,7 +38,15 @@ export function urlFromSegments(segments: string[]): { url: string; groups: stri
   return { url: `/${url.join("/")}`, groups, supported };
 }
 
-export function classifyFile(path: string, appDir: string | null): FileKind {
+/**
+ * A `pages/` folder alone proves nothing: Astro, Nuxt and plain React apps have one too.
+ * It is only read as routes when something else shows that this is a Next.js project.
+ */
+export function usesNext(files: string[], dependencies: Set<string>): boolean {
+  return dependencies.has("next") || files.some((file) => /^next\.config\.[cm]?[jt]s$/.test(file) || /^(src\/)?pages\/_(app|document)\.[jt]sx?$/.test(file));
+}
+
+export function classifyFile(path: string, appDir: string | null, pagesDir: string | null = null): FileKind {
   const name = path.split("/").pop() ?? path;
   if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(name) || /(^|\/)(__tests__|tests?|e2e)\//.test(path)) return "test";
   if (appDir && path.startsWith(`${appDir}/`)) {
@@ -46,14 +56,43 @@ export function classifyFile(path: string, appDir: string | null): FileKind {
     if (METADATA_FILES.test(name)) return "metadata";
     if (SPECIAL_FILES.test(name)) return "special";
   }
+  if (pagesDir && path.startsWith(`${pagesDir}/`) && /\.[jt]sx?$/.test(name)) {
+    if (path === `${pagesDir}/${name}` && /^_app\./.test(name)) return "layout";
+    if (path === `${pagesDir}/${name}` && /^(_document|_error|404|500)\./.test(name)) return "special";
+    return path.startsWith(`${pagesDir}/api/`) ? "route" : "page";
+  }
   if (/^(src\/)?(middleware|proxy)\.[jt]s$/.test(path)) return "middleware";
+  // Where Vite and Create React App start. `index.html` names it, not another file.
+  if (!appDir && !pagesDir && /(^|\/)src\/(main|index)\.[jt]sx$/.test(path)) return "special";
   if (/^(src\/)?instrumentation(-client)?\.[jt]s$/.test(path)) return "special";
   if (/^(vitest|jest)[\w.-]*setup[\w.-]*\.[cm]?[jt]sx?$/.test(name)) return "config";
   if (/(^|\/)[\w.-]+\.config\.[cm]?[jt]s$/.test(path) || /^\.?[\w-]+rc\.[cm]?js$/.test(name)) return "config";
-  if (/^(scripts?|tools?|bin)\//.test(path) || /^prisma\/seed\./.test(path)) return "tooling";
+  if (/^(scripts?|tools?|bin|\.[\w-]+)\//.test(path) || /^prisma\/seed\./.test(path)) return "tooling";
   if (/^(src\/)?lib\//.test(path)) return "logic";
   if (/\.(tsx|jsx)$/.test(name) || /(^|\/)components?\//.test(path)) return "component";
   return "logic";
+}
+
+/** Routes of a `pages/` folder, where each file is an address and API routes answer every method. */
+export function buildPagesRoutes(files: string[], pagesDir: string | null, exportsOf: (file: string) => string[], methodsOf: (file: string) => string[]): RouteNode[] {
+  if (!pagesDir) return [];
+  const app = files.find((file) => new RegExp(`^${pagesDir}/_app\\.[jt]sx?$`).test(file));
+  const routes: RouteNode[] = [];
+  for (const file of files) {
+    const kind = classifyFile(file, null, pagesDir);
+    if (!file.startsWith(`${pagesDir}/`) || (kind !== "page" && kind !== "route")) continue;
+    const exported = exportsOf(file);
+    // Next.js refuses to build a page without a default export, so this is a helper left in the folder.
+    if (!exported.includes("default")) continue;
+    const url = `/${file.slice(pagesDir.length + 1).replace(/\.[jt]sx?$/, "").replace(/(^|\/)index$/, "")}`;
+    const layouts = kind === "page" && app ? [app] : [];
+    const entries = kind === "page" ? PAGES_ENTRY_EXPORTS.filter((name) => exported.includes(name)).map((name) => `${file}#${name}`) : [`${file}#default`];
+    const methods = kind === "route" ? methodsOf(file) : [];
+    const handler: RouteHandler = { entries, file, around: layouts.map((layout) => ({ entry: `${layout}#default`, role: "layout" })) };
+    if (kind === "route") handler.method = methods.length === 1 ? (methods[0] as string) : "ANY";
+    routes.push({ id: `route:${url}`, url, framework: "next-pages-router", kind: kind === "route" ? "api" : "page", file, methods, groups: [], layouts, entrySymbols: entries, handlers: [handler] });
+  }
+  return routes;
 }
 
 export function buildRoutes(
@@ -82,26 +121,32 @@ export function buildRoutes(
       routes.push({
         id: `route:${parsed.url}`,
         url: parsed.url,
+        framework: "next-app-router",
         kind: "api",
         file,
         methods,
         groups: parsed.groups,
         layouts: [],
         entrySymbols: methods.map((m) => `${file}#${m}`),
+        handlers: methods.map((method) => ({ method, entries: [`${file}#${method}`], file, around: [] })),
       });
     } else if (kind === "page") {
       const directory = file.slice(0, file.lastIndexOf("/"));
+      const wrapping = layouts
+        .filter((layout) => directory === layout.slice(0, layout.lastIndexOf("/")) || directory.startsWith(`${layout.slice(0, layout.lastIndexOf("/"))}/`))
+        .sort((a, b) => a.length - b.length);
+      const entrySymbols = PAGE_ENTRY_EXPORTS.filter((name) => exported.includes(name)).map((name) => `${file}#${name}`);
       routes.push({
         id: `route:${parsed.url}`,
         url: parsed.url,
+        framework: "next-app-router",
         kind: "page",
         file,
         methods: [],
         groups: parsed.groups,
-        layouts: layouts
-          .filter((layout) => directory === layout.slice(0, layout.lastIndexOf("/")) || directory.startsWith(`${layout.slice(0, layout.lastIndexOf("/"))}/`))
-          .sort((a, b) => a.length - b.length),
-        entrySymbols: PAGE_ENTRY_EXPORTS.filter((name) => exported.includes(name)).map((name) => `${file}#${name}`),
+        layouts: wrapping,
+        entrySymbols,
+        handlers: [{ entries: entrySymbols, file, around: wrapping.map((layout) => ({ entry: `${layout}#default`, role: "layout" })) }],
       });
     } else {
       const name = (file.split("/").pop() ?? "").replace(/\.[jt]sx?$/, "");
@@ -109,20 +154,37 @@ export function buildRoutes(
       routes.push({
         id: `route:${url}`,
         url,
+        framework: "next-app-router",
         kind: "metadata",
         file,
         methods: [],
         groups: parsed.groups,
         layouts: [],
         entrySymbols: exported.includes("default") ? [`${file}#default`] : [],
+        handlers: [],
       });
     }
   }
   return { routes: routes.sort((a, b) => a.url.localeCompare(b.url)), unsupported };
 }
 
+/** Writes `:id`, `{id}`, `{path:path}` and `*` the way Next.js does, so every framework's routes compare alike. */
+function bracketSegment(segment: string): string {
+  if (/^\*|^\{\*/.test(segment)) return "[...rest]";
+  const fastapi = segment.match(/^\{(\w+)(?::(\w+))?\}$/);
+  if (fastapi) return fastapi[2] === "path" ? `[...${fastapi[1]}]` : `[${fastapi[1]}]`;
+  if (/^:\w+\*$/.test(segment)) return `[[...${segment.slice(1, -1)}]]`;
+  return segment.startsWith(":") ? `[${segment.slice(1)}]` : segment;
+}
+
+/** An example path that a route answers, with a letter in place of each parameter. */
+export function samplePath(url: string): string {
+  return url.split("/").map((segment) => bracketSegment(segment).replace(/\[\[?\.{0,3}[^\]]+\]\]?/g, "x")).join("/");
+}
+
 /** 0 for a fixed segment, then `[x]`, `[...x]` and `[[...x]]`, in the order Next.js tries them. */
-function segmentRank(segment: string | undefined): number {
+function segmentRank(written: string | undefined): number {
+  const segment = written === undefined ? undefined : bracketSegment(written);
   if (segment === undefined) return 0;
   if (segment.startsWith("[[...")) return 3;
   if (segment.startsWith("[...")) return 2;
@@ -150,6 +212,7 @@ export function findNestedApps(files: string[]): string[] {
 export function routeMatcher(url: string): RegExp {
   const pattern = url
     .split("/")
+    .map(bracketSegment)
     .map((segment) => {
       if (/^\[\[\.\.\..+\]\]$/.test(segment)) return "(?:/.*)?";
       if (/^\[\.\.\..+\]$/.test(segment)) return "/.+";

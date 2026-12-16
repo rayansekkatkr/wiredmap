@@ -32,5 +32,7 @@ jobs:
           git -C /tmp/pilot checkout FETCH_HEAD
       - name: Fail if accuracy regresses
         run: npm run eval -- /tmp/pilot eval/portfolio2.truth.json
+      - name: Fail if accuracy regresses on projects by other authors
+        run: npm run eval:frameworks
       - name: Fail if the demo explanations are out of date
         run: sh demo/build.sh /tmp/pilot /tmp/demo
