@@ -49,7 +49,9 @@ export function usesNext(files: string[], dependencies: Set<string>): boolean {
 
 export function classifyFile(path: string, appDir: string | null, pagesDir: string | null = null): FileKind {
   const name = path.split("/").pop() ?? path;
-  if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(name) || /(^|\/)(__tests__|tests?|e2e)\//.test(path)) return "test";
+  // `app/api/test/route.ts` is an address like any other, so only what comes before the routes folder counts.
+  const isRoute = (appDir !== null && path.startsWith(`${appDir}/`) && /^(page|layout|route)\.[jt]sx?$/.test(name)) || (pagesDir !== null && path.startsWith(`${pagesDir}/`));
+  if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(name) || /(^|\/)__tests__\//.test(path) || (!isRoute && /(^|\/)(tests?|e2e)\//.test(path))) return "test";
   if (appDir && path.startsWith(`${appDir}/`)) {
     if (/^page\.[jt]sx?$/.test(name)) return "page";
     if (/^layout\.[jt]sx?$/.test(name)) return "layout";
@@ -205,7 +207,7 @@ export function compareSpecificity(a: string, b: string): number {
 
 /** Next.js apps below the scanned folder, for someone who scans the root of a monorepo. */
 export function findNestedApps(files: string[]): string[] {
-  const roots = files.map((file) => file.match(/^(.+?)\/(?:src\/)?app\/(?:.+\/)?(?:page|layout)\.[jt]sx?$/)?.[1]).filter((root) => root !== undefined);
+  const roots = files.map((file) => file.match(/^(.+?)\/(?:src\/)?(?:app\/(?:.+\/)?(?:page|layout)|pages\/_(?:app|document))\.[jt]sx?$/)?.[1]).filter((root) => root !== undefined);
   return [...new Set(roots)].filter((root) => root !== "src").sort();
 }
 

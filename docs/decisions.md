@@ -34,7 +34,7 @@ Saying "safe" or "unused" by default would claim more than static analysis knows
 
 ## Code registered elsewhere is not absent
 
-`passport.authenticate("local")` runs a strategy declared in another file, and `Container.get("users")` returns an object built somewhere else. Nothing in the route shows what they reach. Packages that work this way are listed, and a path through one is marked unknown. The same goes for an import whose name cannot be found in the file it points to, for SQL handed to a function the scan does not know, and for a method left to a subclass.
+`passport.authenticate("local")` runs a strategy declared in another file, and `Container.get("users")` returns an object built somewhere else. Nothing in the route shows what they reach. Packages that work this way are listed, and a path through one is marked unknown. The same goes for `this.load()` or `self.load()` when no class or object of the project has a `load`, for an import whose name cannot be found in the file it points to, for SQL handed to a function the scan does not know, and for a method left to a subclass.
 
 ## An incomplete address is not shared
 
