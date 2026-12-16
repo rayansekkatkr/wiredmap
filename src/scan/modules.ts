@@ -1,6 +1,6 @@
 import type { FileKind, Layer, ModuleNode } from "../types.js";
 
-export function layerFor(kind: FileKind, path: string, isDatabaseClient: boolean): Layer {
+export function layerFor(kind: FileKind, path: string, isDatabaseClient: boolean, isBackend = false): Layer {
   // A seed script creates a client too, but visitors never reach it.
   if (kind === "tooling" || kind === "test" || kind === "config") return "tooling";
   if (isDatabaseClient || kind === "schema") return "data";
@@ -15,13 +15,43 @@ export function layerFor(kind: FileKind, path: string, isDatabaseClient: boolean
     case "middleware":
       return "api";
     case "logic":
-      return /(^|\/)(lib|utils?|helpers?|services?|hooks?|server|actions?)\//.test(path) ? "logic" : "unclassified";
+      return isBackend || /(^|\/)(lib|utils?|helpers?|services?|hooks?|server|actions?)\//.test(path) ? "logic" : "unclassified";
     default:
       return "unclassified";
   }
 }
 
 const GENERIC_FOLDERS = new Set(["validations", "validation", "schemas", "schema", "services", "service", "utils", "helpers", "types", "hooks", "actions", "api", "queries"]);
+
+/** Folders of a backend that say what kind of code they hold, not which feature it serves. */
+const LAYER_FOLDERS = new Set([...GENERIC_FOLDERS, "app", "src", "server", "backend", "lib", "libs", "core", "common", "shared", "modules", "controllers", "controller", "routes", "route", "routers", "router", "endpoints", "views", "models", "model", "entities", "entity", "repositories", "repository", "repos", "crud", "db", "database", "middlewares", "middleware", "dependencies", "deps", "dto", "dtos", "domain", "interfaces", "config", "configs", "plugins", "guards", "pipes", "filters", "interceptors", "decorators", "strategies", "jobs", "tasks", "events", "util", "helper", "resources", "errors", "exceptions", "infrastructure", "persistence", "mappers", "v1", "v2", "v3"]);
+
+/** `user`, `users` and `user_routes` are one feature. */
+function featureName(name: string): string {
+  const stem = name
+    .toLowerCase()
+    .replace(/[._-](controller|service|module|route|routes|router|model|models|entity|repository|repo|schema|schemas|dto|validation|middleware|resolver|gateway|guard|strategy|interface|mapper|view|views|utils?|helpers?|crud|api)$/g, "")
+    .replace(/_/g, "-");
+  return stem.replace(/ies$/, "y").replace(/([^s])s$/, "$1");
+}
+
+/** Groups the files of a backend, where a feature shows in a folder name, a file name or an address. */
+function backendCandidate(path: string, kind: FileKind, features: Map<string, string>): Candidate {
+  const parts = path.split("/");
+  const file = (parts.pop() ?? path).replace(/\.[^.]+$/, "");
+  // `users/users.service.ts` names its feature in the folder, `services/user.service.ts` in the file.
+  for (const folder of [...parts].reverse()) {
+    const known = features.get(featureName(folder));
+    if (known) return { key: known, label: known, basis: "folder" };
+  }
+  const named = features.get(featureName(file));
+  if (named) return { key: named, label: named, basis: "filename" };
+  const own = parts.find((folder) => !LAYER_FOLDERS.has(folder.toLowerCase()));
+  if (own && parts.length > 1) return { key: own, label: own, basis: "folder" };
+  if (parts.length === 0 || /^(main|app|server|index|__init__|api)$/.test(file) || (parts.length === 1 && LAYER_FOLDERS.has(parts[0] as string) && /^(src|app|server|backend)$/.test(parts[0] as string))) return { key: "app-setup", label: "App setup", basis: "folder" };
+  const folder = parts.at(-1) as string;
+  return kind === "route" ? { key: "api", label: "Other routes", basis: "folder" } : { key: folder, label: folder, basis: "folder" };
+}
 
 interface Candidate {
   key: string;
@@ -42,13 +72,21 @@ function featureFromUrlSegments(segments: string[]): string | null {
  * Groups files with deterministic rules only. A file that matches no rule stays
  * "unclassified": a visible gap is more honest than a confident wrong guess.
  */
-export function buildModules(files: { path: string; kind: FileKind; layer: Layer }[], appDir: string | null, pagesDir: string | null = null): { modules: ModuleNode[]; moduleOf: Map<string, string> } {
+export function buildModules(files: { path: string; kind: FileKind; layer: Layer }[], appDir: string | null, pagesDir: string | null = null, backendUrls: string[] | null = null): { modules: ModuleNode[]; moduleOf: Map<string, string> } {
   const stripSrc = (path: string) => path.replace(/^src\//, "");
   const pending: { path: string; layer: Layer; candidate: Candidate | { generic: string; name: string } }[] = [];
+
+  // Features of a backend: the first named part of each address, without `api` and version numbers.
+  const features = new Map<string, string>();
+  for (const url of backendUrls ?? []) {
+    const named = url.split("/").find((segment) => segment && !/^(api|v\d+)$/i.test(segment) && !/^[:{[*(]/.test(segment));
+    if (named && !features.has(featureName(named))) features.set(featureName(named), named);
+  }
 
   for (const file of files) {
     const path = stripSrc(file.path);
     const parts = path.split("/");
+    const inNext = (appDir && file.path.startsWith(`${appDir}/`)) || (pagesDir && file.path.startsWith(`${pagesDir}/`));
     if (file.layer === "data") {
       pending.push({ path: file.path, layer: file.layer, candidate: { key: "database", label: "Database", basis: "database-client" } });
     } else if (file.kind === "config") {
@@ -57,6 +95,8 @@ export function buildModules(files: { path: string; kind: FileKind; layer: Layer
       pending.push({ path: file.path, layer: file.layer, candidate: { key: "tests", label: "Tests", basis: "folder" } });
     } else if (file.kind === "tooling") {
       pending.push({ path: file.path, layer: file.layer, candidate: { key: "tooling", label: "Scripts & seed", basis: "folder" } });
+    } else if (backendUrls && !inNext) {
+      pending.push({ path: file.path, layer: file.layer, candidate: backendCandidate(file.path, file.kind, features) });
     } else if (appDir && file.path.startsWith(`${appDir}/`)) {
       const segments = file.path.slice(appDir.length + 1).split("/").slice(0, -1);
       const feature = featureFromUrlSegments(segments);

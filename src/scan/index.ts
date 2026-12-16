@@ -24,7 +24,7 @@ export interface ScanResult {
 }
 
 export function scanProject(rootInput: string): ScanResult {
-  const started = Date.now();
+  const startedAt = Date.now();
   const root = resolve(rootInput);
   const discovered = discoverFiles(root);
   const schemas = discovered.prismaSchemas.map((file) => ({ file, source: readFileSync(join(root, file), "utf8") }));
@@ -37,7 +37,7 @@ export function scanProject(rootInput: string): ScanResult {
   const dependencies = packageDependencies(root);
   const appDir = findAppDir(discovered.code);
   const pagesDir = usesNext(discovered.code, dependencies.all) ? findPagesDir(discovered.code) : null;
-  const analysis = analyzeProject(root, discovered.code, models, { appDir, pagesDir, generatedClients, workspacePackages: dependencies.workspace });
+  const analysis = analyzeProject(root, discovered.code, models, { appDir, pagesDir, otherRoutes: [], generatedClients, workspacePackages: dependencies.workspace });
 
   // Framework conventions are links too: a layout wraps the pages under it.
   const edges: Edge[] = [...analysis.edges];
@@ -47,22 +47,34 @@ export function scanProject(rootInput: string): ScanResult {
     }
   }
 
-  const adjacency = buildAdjacency(edges);
+  models.push(...analysis.models.filter((model) => !models.some((known) => known.id === model.id)));
+  const adjacency = buildAdjacency(edges, analysis.startupFiles);
   const symbolById = new Map(analysis.symbols.map((symbol) => [symbol.id, symbol]));
   const modelById = new Map(models.map((model) => [model.id, model]));
   const serviceById = new Map(analysis.services.map((service) => [service.id, service]));
 
-  const kinds = new Map(discovered.code.map((path) => [path, classifyFile(path, appDir, pagesDir)]));
-  const appEntries: string[] = [];
-  for (const route of analysis.routes) appEntries.push(...route.entrySymbols, ...route.layouts.map((layout) => analysis.symbolForExport(layout, "default")));
+  const isBackend = analysis.routes.some((route) => !route.framework.startsWith("next-"));
+  const routeFiles = new Set(analysis.routes.flatMap((route) => route.handlers.map((handler) => handler.file)));
+  const modelFiles = new Set(analysis.models.map((model) => model.file));
+  const kinds = new Map(
+    discovered.code.map((path) => {
+      const kind = classifyFile(path, appDir, pagesDir);
+      if (isBackend && kind !== "test" && /(^|\/)(migrations?|seeds?|seeders|alembic)\//.test(path)) return [path, "tooling" as const];
+      return [path, kind === "logic" && routeFiles.has(path) ? ("route" as const) : kind];
+    })
+  );
+  const appEntries: string[] = [...analysis.backgroundEntries];
+  for (const route of analysis.routes) appEntries.push(...route.handlers.flatMap((handler) => [...handler.entries, ...handler.around.map((item) => item.entry)]), ...route.entrySymbols);
   for (const [path, kind] of kinds) {
     if (kind === "layout" || kind === "special" || kind === "middleware" || kind === "metadata") {
       appEntries.push(...(analysis.exportsByFile.get(path) ?? []).map((name) => analysis.symbolForExport(path, name)), `${path}#<module>`);
     }
-    if (kind === "page" || kind === "route") appEntries.push(`${path}#<module>`);
+    if ((kind === "page" || kind === "route") && !analysis.startupFiles.has(path)) appEntries.push(`${path}#<module>`);
   }
   const appReached = reachableFrom(appEntries, adjacency);
-  const reachedFiles = new Set([...appReached].filter((id) => id.includes("#")).map((id) => id.slice(0, id.lastIndexOf("#"))));
+  // Starting the server loads files too, but that says nothing about what a request reaches.
+  const started = reachableFrom([...analysis.startupFiles].map((path) => `${path}#<module>`), buildAdjacency(edges));
+  const reachedFiles = new Set([...appReached, ...started].filter((id) => id.includes("#")).map((id) => id.slice(0, id.lastIndexOf("#"))));
 
   const importedBy = new Map<string, Set<string>>();
   for (const [from, targets] of analysis.importGraph) {
@@ -83,9 +95,9 @@ export function scanProject(rootInput: string): ScanResult {
   const schemaFiles = discovered.prismaSchemas.map((path) => ({ path, kind: "schema" as const, layer: "data" as const }));
   const codeForModules = discovered.code.map((path) => {
     const kind = kinds.get(path) ?? "other";
-    return { path, kind, layer: layerFor(kind, path, analysis.clientFiles.has(path)) };
+    return { path, kind, layer: layerFor(kind, path, analysis.clientFiles.has(path) || modelFiles.has(path), isBackend) };
   });
-  const { modules, moduleOf } = buildModules([...codeForModules, ...schemaFiles], appDir, pagesDir);
+  const { modules, moduleOf } = buildModules([...codeForModules, ...schemaFiles], appDir, pagesDir, isBackend ? analysis.routes.map((route) => route.url) : null);
 
   const files: FileNode[] = [];
   let totalLoc = 0;
@@ -119,7 +131,7 @@ export function scanProject(rootInput: string): ScanResult {
   const flows = buildFlows(analysis.routes, edges, adjacency, symbolById, modelById, serviceById, analysis.unknowns);
   const facts = computeFacts(files, analysis.routes, models, edges, appReached);
 
-  const limits = [...BASE_LIMITS];
+  const limits = [...analysis.limits, ...BASE_LIMITS];
   if (analysis.routes.length === 0) {
     const nested = findNestedApps(discovered.code);
     limits.unshift(`No page or API route was found, so this scan has no entry points.${nested.length > 0 ? ` Scan one of these folders instead: ${nested.join(", ")}.` : ""}`);
@@ -146,7 +158,7 @@ export function scanProject(rootInput: string): ScanResult {
         loc: totalLoc,
         edgesProven: edges.filter((edge) => edge.state === "proven").length,
         unknowns: analysis.unknowns.length + edges.filter((edge) => edge.state === "unknown").length,
-        scanMs: Date.now() - started,
+        scanMs: Date.now() - startedAt,
       },
       files: files.sort((a, b) => a.path.localeCompare(b.path)),
       symbols: analysis.symbols,

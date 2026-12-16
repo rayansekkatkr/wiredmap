@@ -164,6 +164,7 @@ export type UnknownReason =
   | "dynamic-model-access"
   | "unknown-model"
   | "client-passed"
+  | "injected-dependency"
   | "raw-sql"
   | "dynamic-navigation"
   | "unsupported-router"

@@ -1,7 +1,7 @@
 import type { ServiceCategory } from "../types.js";
 
 /** Packages that mean "this app talks to something outside itself". */
-const SERVICES: { match: RegExp; label: string; category: ServiceCategory }[] = [
+const SERVICES: { match: RegExp; label: string; category: ServiceCategory; only?: RegExp }[] = [
   { match: /^resend$/, label: "Resend", category: "email" },
   { match: /^nodemailer$/, label: "Nodemailer (SMTP)", category: "email" },
   { match: /^@sendgrid\/mail$/, label: "SendGrid", category: "email" },
@@ -24,7 +24,8 @@ const SERVICES: { match: RegExp; label: string; category: ServiceCategory }[] = 
   { match: /^(better-sqlite3|sqlite3|sqlite|node:sqlite|bun:sqlite)$/, label: "SQLite", category: "database" },
   { match: /^kysely$/, label: "Kysely", category: "database" },
   { match: /^knex$/, label: "Knex", category: "database" },
-  { match: /^typeorm$/, label: "TypeORM", category: "database" },
+  // Decorators such as `@Column` describe a table. Only these reach the database.
+  { match: /^typeorm$/, label: "TypeORM", category: "database", only: /^(DataSource|Connection|createConnections?|getConnection|getRepository|getCustomRepository|getMongoRepository|getTreeRepository|getManager|Repository|TreeRepository|MongoRepository|EntityManager|QueryRunner|BaseEntity|default|\*)$/ },
   { match: /^sequelize$/, label: "Sequelize", category: "database" },
   { match: /^@mikro-orm\//, label: "MikroORM", category: "database" },
   { match: /^(convex|@convex-dev)\//, label: "Convex", category: "database" },
@@ -52,10 +53,11 @@ const SERVICES: { match: RegExp; label: string; category: ServiceCategory }[] = 
   { match: /^twilio$/, label: "Twilio", category: "messaging" },
 ];
 
-const VALIDATION = /^(zod|yup|joi|valibot|superstruct)(\/|$)/;
+const VALIDATION = /^(zod|yup|joi|valibot|superstruct|class-validator|express-validator|ajv)(\/|$)/;
 
-export function serviceFor(pkg: string): { id: string; label: string; category: ServiceCategory } | null {
-  const hit = SERVICES.find((service) => service.match.test(pkg));
+/** `name` is what the code imports from the package, when that matters. */
+export function serviceFor(pkg: string, name?: string): { id: string; label: string; category: ServiceCategory } | null {
+  const hit = SERVICES.find((service) => service.match.test(pkg) && (!service.only || name === undefined || service.only.test(name)));
   return hit ? { id: `service:${hit.label}`, label: hit.label, category: hit.category } : null;
 }
 

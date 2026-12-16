@@ -6,9 +6,11 @@ const TERMINAL: ReadonlySet<EdgeKind> = new Set(["reads-model", "writes-model", 
 
 export interface Adjacency {
   outgoing: Map<string, Edge[]>;
+  /** Files whose top-level code starts a server. It runs once, so a request does not go through it. */
+  startupFiles: Set<string>;
 }
 
-export function buildAdjacency(edges: Edge[]): Adjacency {
+export function buildAdjacency(edges: Edge[], startupFiles: Set<string> = new Set()): Adjacency {
   const outgoing = new Map<string, Edge[]>();
   for (const edge of edges) {
     if (edge.state !== "proven") continue;
@@ -17,7 +19,7 @@ export function buildAdjacency(edges: Edge[]): Adjacency {
     else outgoing.set(edge.from, [edge]);
   }
   for (const list of outgoing.values()) list.sort((a, b) => a.evidence.line - b.evidence.line);
-  return { outgoing };
+  return { outgoing, startupFiles };
 }
 
 const fileOf = (symbolId: string) => symbolId.slice(0, symbolId.lastIndexOf("#"));
@@ -33,7 +35,7 @@ export function reachableFrom(entries: string[], adjacency: Adjacency): Set<stri
     const current = stack.pop() as string;
     if (seen.has(current)) continue;
     seen.add(current);
-    if (current.includes("#")) push(`${fileOf(current)}#${MODULE_SYMBOL}`);
+    if (current.includes("#") && !adjacency.startupFiles.has(fileOf(current))) push(`${fileOf(current)}#${MODULE_SYMBOL}`);
     for (const edge of adjacency.outgoing.get(current) ?? []) {
       if (TRAVERSED.has(edge.kind)) push(edge.to);
     }
@@ -57,7 +59,7 @@ function stepFor(
   if (id.startsWith("external:")) return { id, type: "external", label: id.slice(9) };
   const symbol = symbols.get(id);
   const name = symbol?.name ?? id.slice(id.lastIndexOf("#") + 1);
-  return { id, type: "symbol", label: name === "default" ? (fileOf(id).split("/").pop() ?? name) : name, file: symbol?.file ?? fileOf(id), line: symbol?.line };
+  return { id, type: "symbol", label: name === "default" ? (fileOf(id).split("/").pop() ?? name) : name.replace(/^default\./, ""), file: symbol?.file ?? fileOf(id), line: symbol?.line };
 }
 
 interface Touches {
@@ -270,10 +272,14 @@ export function computeFacts(
   edges: Edge[],
   appReached: Set<string>
 ): Facts {
+  // A table behind a possible link is not a lead: the code may well reach it.
+  const everyEdge = { outgoing: new Map<string, Edge[]>(), startupFiles: new Set<string>() };
+  for (const edge of edges) (everyEdge.outgoing.get(edge.from) ?? everyEdge.outgoing.set(edge.from, []).get(edge.from))?.push(edge);
+  const possiblyReached = reachableFrom([...appReached], everyEdge);
   const modelsNotUsedByApp: Facts["modelsNotUsedByApp"] = [];
   for (const model of models) {
     const users = edges.filter((edge) => edge.to === model.id && edge.state === "proven");
-    if (users.some((edge) => appReached.has(edge.from))) continue;
+    if (users.some((edge) => possiblyReached.has(edge.from))) continue;
     modelsNotUsedByApp.push({ model: model.name, usedBy: [...new Set(users.map((edge) => edge.evidence.file))].sort() });
   }
   const callsOf = (routeId: string) => {
@@ -289,6 +295,8 @@ export function computeFacts(
     if (route.kind === "api") apiRoutesWithoutCaller.push({ route: route.url, possibleCallers: possible });
     else pagesWithoutInboundLink.push({ route: route.url, possibleLinks: possible });
   }
+  // Nothing in a backend on its own calls its routes, so listing every one would hide the real leads.
+  if (!routes.some((route) => route.kind === "page")) apiRoutesWithoutCaller.length = 0;
   return {
     filesWithoutReference: files.filter((file) => file.reach === "none").map((file) => file.path),
     filesOnlyReferenced: files.filter((file) => file.reach === "referenced").map((file) => file.path),

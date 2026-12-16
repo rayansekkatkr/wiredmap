@@ -65,7 +65,7 @@ export function classifyFile(path: string, appDir: string | null, pagesDir: stri
   if (/^(src\/)?instrumentation(-client)?\.[jt]s$/.test(path)) return "special";
   if (/^(vitest|jest)[\w.-]*setup[\w.-]*\.[cm]?[jt]sx?$/.test(name)) return "config";
   if (/(^|\/)[\w.-]+\.config\.[cm]?[jt]s$/.test(path) || /^\.?[\w-]+rc\.[cm]?js$/.test(name)) return "config";
-  if (/^(scripts?|tools?|bin)\//.test(path) || /^prisma\/seed\./.test(path)) return "tooling";
+  if (/^(scripts?|tools?|bin|\.[\w-]+)\//.test(path) || /^prisma\/seed\./.test(path)) return "tooling";
   if (/^(src\/)?lib\//.test(path)) return "logic";
   if (/\.(tsx|jsx)$/.test(name) || /(^|\/)components?\//.test(path)) return "component";
   return "logic";
