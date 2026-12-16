@@ -1,7 +1,7 @@
 import { Node, SyntaxKind, type CallExpression, type ClassDeclaration, type Decorator, type Identifier } from "ts-morph";
 import type { AroundRef, RouteHandler, RouteNode, UnknownReason } from "../types.js";
 import type { ClassInfo, FileInfo } from "./analyze.js";
-import { routeMatcher, samplePath } from "./next.js";
+import { classifyFile, routeMatcher, samplePath } from "./next.js";
 
 /** What the analyser lends to route discovery. */
 export interface ServerContext {
@@ -28,6 +28,8 @@ export interface ServerRoutes {
   limits: string[];
 }
 
+/** A test builds small apps of its own, and mounts the real routers elsewhere. */
+const isTest = (path: string) => classifyFile(path, null) === "test";
 const VERBS = new Map([["get", "GET"], ["post", "POST"], ["put", "PUT"], ["patch", "PATCH"], ["delete", "DELETE"], ["head", "HEAD"], ["options", "OPTIONS"], ["all", "ANY"]]);
 const fileOf = (symbolId: string) => symbolId.slice(0, symbolId.lastIndexOf("#"));
 const nameOf = (symbolId: string) => symbolId.slice(symbolId.lastIndexOf("#") + 1);
@@ -43,32 +45,50 @@ interface Served {
   entry: string;
   file: string;
   around: AroundRef[];
-  prefixUnknown: boolean;
+  /** Null when the whole address is known. Otherwise the router where the known part begins. */
+  origin: string | null;
 }
 
 /** One route per address, with one handler per method. The first registration of a method wins, as it does at runtime. */
-export function groupRoutes(served: Served[], framework: RouteNode["framework"]): RouteNode[] {
+export function groupRoutes(served: Served[], framework: RouteNode["framework"], limits: string[]): RouteNode[] {
+  let repeated = 0;
   const routes = new Map<string, RouteNode>();
-  for (const item of served) {
-    const route = routes.get(item.url) ?? { id: `route:${item.url}`, url: item.url, framework, kind: "api", file: item.file, methods: [], groups: [], layouts: [], entrySymbols: [], handlers: [] };
-    routes.set(item.url, route);
-    if (route.methods.includes(item.method)) continue;
+  const ids = new Set<string>();
+  // Two routers whose start is unknown can both hold `/{id}`. They are told apart by their file.
+  const idFor = (item: Served) => {
+    const plain = `route:${item.url}`;
+    const named = ids.has(plain) ? `${plain} (${item.file})` : plain;
+    let id = named;
+    for (let count = 2; ids.has(id); count++) id = `${named} ${count}`;
+    ids.add(id);
+    return id;
+  };
+  // Complete addresses come first, so that they keep the plain name.
+  for (const item of [...served].sort((a, b) => Number(a.origin !== null) - Number(b.origin !== null))) {
+    const key = `${item.origin ?? ""} ${item.url}`;
+    const route = routes.get(key) ?? { id: idFor(item), url: item.url, framework, kind: "api", file: item.file, methods: [], groups: [], layouts: [], entrySymbols: [], handlers: [] };
+    routes.set(key, route);
+    if (route.methods.includes(item.method)) {
+      if (!route.entrySymbols.includes(item.entry)) repeated++;
+      continue;
+    }
     const handler: RouteHandler = { method: item.method, entries: [item.entry], file: item.file, around: item.around };
     route.methods.push(item.method);
     route.entrySymbols.push(item.entry);
     route.handlers.push(handler);
-    if (item.prefixUnknown) route.prefixUnknown = true;
+    if (item.origin !== null) route.prefixUnknown = true;
   }
+  if (repeated > 0) limits.push(`${repeated} function(s) answer the same method and address as another one. Only the first is shown, though versions or settings can decide otherwise at runtime.`);
   return [...routes.values()];
 }
 
 export function discoverServerRoutes(context: ServerContext): ServerRoutes {
   const express = discoverExpress(context);
   const nest = discoverNest(context);
-  const routes = groupRoutes(express.served, "express");
-  const taken = new Set(routes.map((route) => route.url));
-  routes.push(...groupRoutes(nest.served, "nestjs").filter((route) => !taken.has(route.url)));
   const limits: string[] = [];
+  const routes = groupRoutes(express.served, "express", limits);
+  const taken = new Set(routes.map((route) => route.url));
+  routes.push(...groupRoutes(nest.served, "nestjs", limits).filter((route) => !taken.has(route.url)));
   const unnamed = express.unnamed + nest.unnamed;
   if (unnamed > 0) limits.push(`${unnamed} route(s) with an address computed at runtime are not shown.`);
   const partial = routes.filter((route) => route.prefixUnknown).length;
@@ -266,6 +286,7 @@ function discoverExpress(context: ServerContext) {
   const candidates: { info: FileInfo; call: CallExpression; name: string; object: Node }[] = [];
   const calls: { info: FileInfo; call: CallExpression }[] = [];
   for (const info of infos.values()) {
+    if (isTest(info.path)) continue;
     for (const call of info.source.getDescendantsOfKind(SyntaxKind.CallExpression)) {
       const callee = call.getExpression();
       if (call.getArguments().length > 0) calls.push({ info, call });
@@ -273,7 +294,7 @@ function discoverExpress(context: ServerContext) {
     }
   }
 
-  const usesExpress = [...infos.values()].some((info) => [...info.bindings.values()].some((binding) => binding.target.type === "package" && /^express(-promise-router)?$/.test(binding.target.pkg)));
+  const usesExpress = [...infos.values()].some((info) => [...info.bindings.values()].some((binding) => binding.target.type === "package" && /^express(-promise-router)?$/.test(binding.target.pkg)) || /require\(\s*["']express["']\s*\)/.test(info.source.getFullText()));
   if (!usesExpress) return { served: [] as Served[], startupFiles, unnamed };
 
   // `registerRoutes(app)` and `require("./routes")(app)`: the parameter is that app. Twice, for a function that passes it on.
@@ -370,7 +391,7 @@ function discoverExpress(context: ServerContext) {
   const served: Served[] = [];
   const mounted = new Set([...routers.values()].flatMap((router) => router.events.flatMap((event) => (event.type === "mount" ? [event.child] : []))));
   const covers = (prefix: string, path: string) => prefix === "" || prefix === "/" || prefix === "*" || `${path}/`.startsWith(`${joinPath(prefix)}/`);
-  const visit = (router: RouterInfo, prefix: string, around: AroundRef[], trail: Set<string>, prefixUnknown: boolean) => {
+  const visit = (router: RouterInfo, prefix: string, around: AroundRef[], trail: Set<string>, origin: string | null) => {
     if (trail.has(router.key)) return;
     const next = new Set(trail).add(router.key);
     for (const event of router.events) {
@@ -378,16 +399,16 @@ function discoverExpress(context: ServerContext) {
       const before = router.events.filter((item): item is RouterEvent & { type: "use" } => item.type === "use" && (item.file !== event.file || item.order < event.order) && covers(item.path, joinPath(event.path)));
       const all = [...around, ...before.map((item): AroundRef => ({ entry: item.entry, role: "middleware" }))];
       if (event.type === "route") {
-        served.push({ method: event.method, url: joinPath(prefix, event.path), entry: event.entry, file: event.file, around: all, prefixUnknown });
+        served.push({ method: event.method, url: joinPath(prefix, event.path), entry: event.entry, file: event.file, around: all, origin });
       } else {
         const child = routers.get(event.child);
-        if (child) visit(child, joinPath(prefix, event.path), all, next, prefixUnknown);
+        if (child) visit(child, joinPath(prefix, event.path), all, next, origin);
       }
     }
   };
   for (const router of routers.values()) {
     if (mounted.has(router.key)) continue;
-    visit(router, "", [], new Set(), !router.isApp);
+    visit(router, "", [], new Set(), router.isApp ? null : router.key);
   }
   for (const router of routers.values()) if (router.isApp || router.events.length > 0) startupFiles.add(router.file);
   for (const router of routers.values()) for (const event of router.events) startupFiles.add(event.file);
@@ -479,6 +500,7 @@ function discoverNest(context: ServerContext) {
 
   for (const owner of classes.values()) {
     const { info, node } = owner;
+    if (isTest(info.path)) continue;
     const classDecorators = decorators(info, node as ClassDeclaration);
     const controller = classDecorators.find((decorator) => decorator.getName() === "Controller");
     const background = classDecorators.some((decorator) => ["WebSocketGateway", "Processor", "Resolver"].includes(decorator.getName()));
@@ -515,7 +537,7 @@ function discoverNest(context: ServerContext) {
             const path = joinPath(base, ending);
             const prefixed = !prefixExcluded.map((item) => joinPath(item)).includes(path);
             const url = joinPath(prefixed ? (globalPrefix ?? "") : "", versioned && version ? `v${version}` : "", path);
-            served.push({ method: verb, url, entry, file: info.path, around: [...globals, ...around], prefixUnknown: prefixed && globalPrefix === null, controller: owner.id, path });
+            served.push({ method: verb, url, entry, file: info.path, around: [...globals, ...around], origin: prefixed && globalPrefix === null ? "global prefix" : null, controller: owner.id, path });
           }
         }
       }

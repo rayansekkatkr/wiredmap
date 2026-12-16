@@ -28,6 +28,14 @@ The file that creates an Express or FastAPI app also connects to the database an
 
 Saying "safe" or "unused" by default would claim more than static analysis knows. The absence of a database is only stated when the whole path was traced with nothing left unknown, and it names what was looked for: known database libraries. A database client handed to code the scanner cannot follow counts as unknown, not as absent. Reach labels say "no reference found" rather than "dead code".
 
+## A value kept on the request hides its library
+
+`req.app.locals.db.find()` or `request.app.state.db.find()` names no database, so a missing link there looks exactly like no link. The scanner looks for where that name is set. When every assignment leads to the same library, the link is proven. Otherwise the path is marked unknown. The same goes for a method that hardly anything but a database has, such as `findOne` or `fetchrow`, on a value the caller decides.
+
+## An incomplete address is not shared
+
+Two routers can both hold `/{id}` while the start of their addresses is computed at runtime. Merging them would drop a route, so each keeps its own entry, shown as `…/{id}` with its file. A request cannot be proven to reach an address whose start is missing.
+
 ## Explanations are tied to a file hash
 
 When a file changes, its old explanation is dropped instead of quietly becoming wrong, and the agent only rereads what changed. Groups and requests carry a hash of all the files behind them, for the same reason. Text about a deleted file is dropped with a message rather than refused, so deleting a file never blocks the map.
