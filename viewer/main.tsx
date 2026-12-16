@@ -640,9 +640,9 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
   const ordered = [...flow.links].sort((a, b) => (a.evidence.file === b.evidence.file ? a.evidence.line - b.evidence.line : 0));
   const stepLabel = (id: string) => flow.steps.find((step) => step.id === id)?.label ?? id;
   const touchesDatabase = flow.touches.models.length > 0 || flow.touches.rawSql || graph.services.some((service) => service.category === "database" && flow.touches.services.includes(service.label));
-  const layouts = flow.layouts
-    .map((layout) => ({ ...layout, reaches: [...layout.models.map((model) => `the ${model} table`), ...(layout.rawSql ? ["raw SQL"] : []), ...layout.services] }))
-    .filter((layout) => layout.reaches.length > 0 || layout.hasUnknowns);
+  const around = flow.around
+    .map((item) => ({ ...item, reaches: [...item.models.map((model) => `the ${model} table`), ...(item.rawSql ? ["raw SQL"] : []), ...item.services] }))
+    .filter((item) => item.reaches.length > 0 || item.hasUnknowns);
   return (
     <>
       <div>
@@ -673,18 +673,18 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
           ))}
           {flow.databaseFreeConfirmed ? <li>No known database library is reached on this path, and nothing on it was left unknown.</li> : null}
           {!touchesDatabase && flow.unknowns.length > 0 ? <li>No database access found, but part of this path could not be analysed.</li> : null}
-          {!touchesDatabase && !flow.databaseFreeConfirmed && flow.unknowns.length === 0 ? <li>No database access found in this page&apos;s own code, but a layout around it uses one.</li> : null}
+          {!touchesDatabase && !flow.databaseFreeConfirmed && flow.unknowns.length === 0 ? <li>No database access found in its own code, but something that runs around it uses one.</li> : null}
         </ul>
       </Section>
-      {layouts.length > 0 ? (
-        <Section title="Layouts around it">
+      {around.length > 0 ? (
+        <Section title={around.every((item) => item.role === "layout") ? "Layouts around it" : "Runs around it"}>
           <ul className="facts">
-            {layouts.map((layout) => (
-              <li key={layout.file}>
-                <button type="button" className="link-button" onClick={() => select({ type: "file", path: layout.file })}>
-                  {shortFile(layout.file)}
+            {around.map((item) => (
+              <li key={`${item.file}${item.label}${item.line ?? ""}`}>
+                <button type="button" className="link-button" onClick={() => select({ type: "file", path: item.file })}>
+                  {item.role === "layout" ? shortFile(item.file) : item.label}
                 </button>{" "}
-                {layout.reaches.length > 0 ? `reaches ${layout.reaches.join(", ")}` : "could not be fully analysed"}
+                {item.reaches.length > 0 ? `reaches ${item.reaches.join(", ")}` : "could not be fully analysed"}
               </li>
             ))}
           </ul>
@@ -773,7 +773,7 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
 }
 
 const REACH_TEXT: Record<FileNode["reach"], { label: string; tone: string; note?: string }> = {
-  entry: { label: "Entry point", tone: "ok", note: "Next.js loads this file by convention." },
+  entry: { label: "Entry point", tone: "ok", note: "The framework loads this file." },
   reachable: { label: "In use", tone: "ok", note: "An entry point leads here through proven links." },
   referenced: { label: "Referenced only", tone: "warn", note: "Something imports it, but no entry point was traced to it." },
   none: { label: "No reference found", tone: "warn", note: "Nothing in the scanned code refers to it. Dynamic loading could still use it, so check before deleting." },

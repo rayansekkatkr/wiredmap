@@ -1,18 +1,17 @@
 import { readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { version } from "../../package.json";
-import { SCHEMA_VERSION, type Edge, type FileNode, type Graph, type ModelNode, type Reach } from "../types.js";
+import { SCHEMA_VERSION, type Edge, type FileNode, type Framework, type Graph, type ModelNode, type Reach } from "../types.js";
 import { analyzeProject } from "./analyze.js";
-import { discoverFiles, gitInfo, hashContent, workspacePackages } from "./files.js";
+import { discoverFiles, gitInfo, hashContent, packageDependencies } from "./files.js";
 import { buildModules, layerFor } from "./modules.js";
-import { classifyFile, findAppDir, findNestedApps, findPagesDir } from "./next.js";
+import { classifyFile, findAppDir, findNestedApps, findPagesDir, usesNext } from "./next.js";
 import { generatedClientDirs, isInside, parsePrismaSchema } from "./prismaSchema.js";
 import { buildAdjacency, buildFlows, computeFacts, reachableFrom } from "./trace.js";
 
 export const TOOL_VERSION: string = version;
 
 const BASE_LIMITS = [
-  "Only Next.js App Router routes are read as entry points.",
   "Links built at runtime (computed URLs, values passed through props or database content) stay unknown.",
   "A Prisma client passed to other code is only followed into parameters typed as a Prisma client. Elsewhere it is noted as unknown.",
   "Databases are recognised through Prisma and a fixed list of libraries. One reached through any other library is missed.",
@@ -35,9 +34,10 @@ export function scanProject(rootInput: string): ScanResult {
   const written = discovered.code.filter((path) => !isInside(path, generatedClients));
   discovered.ignoredCount += discovered.code.length - written.length;
   discovered.code = written;
-  const analysis = analyzeProject(root, discovered.code, models, { generatedClients, workspacePackages: workspacePackages(root) });
+  const dependencies = packageDependencies(root);
   const appDir = findAppDir(discovered.code);
-  const pagesDir = findPagesDir(discovered.code);
+  const pagesDir = usesNext(discovered.code, dependencies.all) ? findPagesDir(discovered.code) : null;
+  const analysis = analyzeProject(root, discovered.code, models, { appDir, pagesDir, generatedClients, workspacePackages: dependencies.workspace });
 
   // Framework conventions are links too: a layout wraps the pages under it.
   const edges: Edge[] = [...analysis.edges];
@@ -52,7 +52,7 @@ export function scanProject(rootInput: string): ScanResult {
   const modelById = new Map(models.map((model) => [model.id, model]));
   const serviceById = new Map(analysis.services.map((service) => [service.id, service]));
 
-  const kinds = new Map(discovered.code.map((path) => [path, classifyFile(path, appDir)]));
+  const kinds = new Map(discovered.code.map((path) => [path, classifyFile(path, appDir, pagesDir)]));
   const appEntries: string[] = [];
   for (const route of analysis.routes) appEntries.push(...route.entrySymbols, ...route.layouts.map((layout) => analysis.symbolForExport(layout, "default")));
   for (const [path, kind] of kinds) {
@@ -85,7 +85,7 @@ export function scanProject(rootInput: string): ScanResult {
     const kind = kinds.get(path) ?? "other";
     return { path, kind, layer: layerFor(kind, path, analysis.clientFiles.has(path)) };
   });
-  const { modules, moduleOf } = buildModules([...codeForModules, ...schemaFiles], appDir);
+  const { modules, moduleOf } = buildModules([...codeForModules, ...schemaFiles], appDir, pagesDir);
 
   const files: FileNode[] = [];
   let totalLoc = 0;
@@ -116,15 +116,14 @@ export function scanProject(rootInput: string): ScanResult {
     });
   }
 
-  const flows = buildFlows(analysis.routes, edges, adjacency, symbolById, modelById, serviceById, analysis.unknowns, analysis.symbolForExport);
+  const flows = buildFlows(analysis.routes, edges, adjacency, symbolById, modelById, serviceById, analysis.unknowns);
   const facts = computeFacts(files, analysis.routes, models, edges, appReached);
 
   const limits = [...BASE_LIMITS];
-  if (!appDir) {
+  if (analysis.routes.length === 0) {
     const nested = findNestedApps(discovered.code);
-    limits.unshift(`No App Router directory was found, so this scan has no route entry points.${nested.length > 0 ? ` Scan one of these folders instead: ${nested.join(", ")}.` : ""}`);
+    limits.unshift(`No page or API route was found, so this scan has no entry points.${nested.length > 0 ? ` Scan one of these folders instead: ${nested.join(", ")}.` : ""}`);
   }
-  if (pagesDir) limits.unshift(`A Pages Router directory (${pagesDir}/) exists and its routes are not analysed.`);
   if (analysis.unsupportedRouteFiles.length > 0) limits.unshift(`${analysis.unsupportedRouteFiles.length} parallel or intercepting route file(s) are not analysed.`);
 
   const { commit, repoUrl, changedFiles } = gitInfo(root);
@@ -138,7 +137,7 @@ export function scanProject(rootInput: string): ScanResult {
         commit,
         repoUrl,
         changedFiles,
-        framework: appDir ? "next-app-router" : "unknown",
+        frameworks: [...new Set<Framework>(analysis.routes.map((route) => route.framework))].sort(),
         limits,
       },
       stats: {

@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { Node, Project, SyntaxKind, ts, type Identifier, type SourceFile, type Symbol as MorphSymbol } from "ts-morph";
 import type { Edge, EdgeKind, EdgeState, ModelNode, RouteNode, ServiceNode, SymbolNode, UnknownNote, UnknownReason } from "../types.js";
 import { serviceFor, validationFor } from "./packages.js";
-import { buildRoutes, compareSpecificity, findAppDir, routeMatcher } from "./next.js";
+import { buildPagesRoutes, buildRoutes, compareSpecificity, HTTP_METHODS, routeMatcher, samplePath } from "./next.js";
 import { delegateName, isInside, operationKind } from "./prismaSchema.js";
 
 export const MODULE_SYMBOL = "<module>";
@@ -81,6 +81,8 @@ function matchesPathAlias(specifier: string, options: ts.CompilerOptions): boole
 }
 
 export interface ProjectContext {
+  appDir: string | null;
+  pagesDir: string | null;
   /** Folders Prisma generates its client into, relative to the root. */
   generatedClients: string[];
   /** Dependencies whose code is in the same monorepo, outside the scanned folder. */
@@ -336,6 +338,26 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     }
   }
 
+  /** Methods a `pages/api` handler names when it looks at `req.method`. */
+  function checkedMethods(info: FileInfo | undefined): string[] {
+    const found = new Set<string>();
+    const isMethod = (node: Node) => Node.isPropertyAccessExpression(node) && node.getName() === "method" && Node.isIdentifier(node.getExpression());
+    const add = (node: Node) => {
+      const text = staticPattern(node);
+      if (text?.literal && HTTP_METHODS.has(text.text.toUpperCase())) found.add(text.text.toUpperCase());
+    };
+    for (const comparison of info?.source.getDescendantsOfKind(SyntaxKind.BinaryExpression) ?? []) {
+      if (!/^[!=]==?$/.test(comparison.getOperatorToken().getText())) continue;
+      if (isMethod(comparison.getLeft())) add(comparison.getRight());
+      else if (isMethod(comparison.getRight())) add(comparison.getLeft());
+    }
+    for (const choice of info?.source.getDescendantsOfKind(SyntaxKind.SwitchStatement) ?? []) {
+      if (!isMethod(choice.getExpression())) continue;
+      for (const clause of choice.getClauses()) if (Node.isCaseClause(clause)) add(clause.getExpression());
+    }
+    return [...found];
+  }
+
   /** Follows barrels and aliases to the file that really declares an export. */
   function resolveExport(file: string, name: string, seen = new Set<string>()): string | null {
     const key = `${file}#${name}`;
@@ -378,8 +400,11 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
   // Routes are needed before links can be matched against them.
   const exportsByFile = new Map<string, string[]>();
   for (const [path, info] of infos) exportsByFile.set(path, [...info.exports.keys()]);
-  const appDir = findAppDir(codeFiles);
-  const { routes, unsupported } = buildRoutes(codeFiles, appDir, (file) => exportsByFile.get(file) ?? []);
+  const exportsOf = (file: string) => exportsByFile.get(file) ?? [];
+  const { routes, unsupported } = buildRoutes(codeFiles, context.appDir, exportsOf);
+  // The App Router wins when both folders define the same address.
+  const taken = new Set(routes.map((route) => route.url));
+  routes.push(...buildPagesRoutes(codeFiles, context.pagesDir, exportsOf, (file) => checkedMethods(infos.get(file))).filter((route) => !taken.has(route.url)));
   const routeMatchers = routes.filter((route) => route.kind !== "metadata").map((route) => ({ route, matcher: routeMatcher(route.url) }));
   // Next.js serves the most specific route, and paths with a file extension are public assets.
   const matchRoutes = (path: string) => {
@@ -394,8 +419,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     if (!/\/[a-z0-9_-]*[a-z][a-z0-9_-]*/i.test(sanitiseUrlPattern(pattern))) return [];
     const concrete = new RegExp(`^${sanitiseUrlPattern(pattern).split("*").map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^?#]*")}$`);
     return routeMatchers.filter(({ route }) => {
-      const sample = route.url.replace(/\[\[?\.{0,3}[^\]]+\]\]?/g, "x");
-      return concrete.test(sample);
+      return concrete.test(samplePath(route.url));
     }).map(({ route }) => route);
   };
 
@@ -891,7 +915,18 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
   const symbols = [...infos.values()].flatMap((info) => [...info.symbols.values()]);
   // `export default function BlogPage` is declared as BlogPage, so entry points resolve through exports.
   const symbolForExport = (file: string, name: string) => resolveExport(file, name) ?? `${file}#${MODULE_SYMBOL}`;
-  for (const route of routes) route.entrySymbols = route.entrySymbols.map((entry) => symbolForExport(route.file, entry.slice(entry.lastIndexOf("#") + 1)));
+  // Same for every route, whichever framework serves it.
+  const declared = (entry: string) => {
+    const hash = entry.lastIndexOf("#");
+    return symbolForExport(entry.slice(0, hash), entry.slice(hash + 1));
+  };
+  for (const route of routes) {
+    route.entrySymbols = route.entrySymbols.map(declared);
+    for (const handler of route.handlers) {
+      handler.entries = handler.entries.map(declared);
+      for (const item of handler.around) item.entry = declared(item.entry);
+    }
+  }
   const reexportingFiles = new Set([...infos.values()].filter((info) => info.starExports.length > 0 || [...info.exports.values()].some((entry) => entry.type === "reexport")).map((info) => info.path));
   return {
     symbolForExport,

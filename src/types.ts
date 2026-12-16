@@ -51,10 +51,28 @@ export interface SymbolNode {
   exported: boolean;
 }
 
+/** One piece of code that runs around a request handler, such as a layout or a middleware. */
+export interface AroundRef {
+  /** The symbol that runs. */
+  entry: string;
+  role: "layout" | "middleware";
+}
+
+export interface RouteHandler {
+  /** An HTTP method, `ANY` when one function answers several, or absent for a page. */
+  method?: string;
+  entries: string[];
+  file: string;
+  around: AroundRef[];
+}
+
+export type Framework = "next-app-router" | "next-pages-router" | "express" | "nestjs" | "fastapi";
+
 export interface RouteNode {
   id: string;
-  /** URL with route groups removed, e.g. `/blog/[slug]`. */
+  /** The address as the framework writes it, without route groups, e.g. `/blog/[slug]` or `/users/:id`. */
   url: string;
+  framework: Framework;
   kind: "page" | "api" | "metadata";
   file: string;
   methods: string[];
@@ -62,6 +80,10 @@ export interface RouteNode {
   groups: string[];
   layouts: string[];
   entrySymbols: string[];
+  /** What answers a request to this address. A page has one handler, an API route one per method. */
+  handlers: RouteHandler[];
+  /** True when the start of the address is computed at runtime, or its router is never seen mounted. */
+  prefixUnknown?: boolean;
 }
 
 export interface ModelNode {
@@ -187,8 +209,8 @@ export interface Flow {
   unknowns: UnknownNote[];
   /** Proven callers from inside the repository. */
   callers: Evidence[];
-  /** What the layouts around a page reach. They run too, but are not part of the page's own path. */
-  layouts: { file: string; models: string[]; services: string[]; rawSql: boolean; hasUnknowns: boolean }[];
+  /** What runs around the handler, such as layouts and middleware. It is not part of the handler's own path. */
+  around: { label: string; role: AroundRef["role"]; file: string; line?: number; models: string[]; services: string[]; rawSql: boolean; hasUnknowns: boolean }[];
   /** Places that might call this route but could not be proven. */
   possibleCallers: Evidence[];
   touches: {
@@ -200,7 +222,7 @@ export interface Flow {
   };
   /**
    * True only if the trace found no database access, nothing in the trace was
-   * left unknown, and no layout around the page is proven to reach a database.
+   * left unknown, and nothing that runs around it is proven to reach a database.
    * Database means Prisma or a library listed in packages.ts.
    */
   databaseFreeConfirmed: boolean;
@@ -236,7 +258,7 @@ export interface Graph {
     repoUrl: string | null;
     /** Files that differ from `commit`, so their lines may not match it. */
     changedFiles: string[];
-    framework: string;
+    frameworks: Framework[];
     /** Limits that apply to this scan, shown to the reader. */
     limits: string[];
   };

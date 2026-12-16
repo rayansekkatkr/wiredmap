@@ -42,7 +42,7 @@ function featureFromUrlSegments(segments: string[]): string | null {
  * Groups files with deterministic rules only. A file that matches no rule stays
  * "unclassified": a visible gap is more honest than a confident wrong guess.
  */
-export function buildModules(files: { path: string; kind: FileKind; layer: Layer }[], appDir: string | null): { modules: ModuleNode[]; moduleOf: Map<string, string> } {
+export function buildModules(files: { path: string; kind: FileKind; layer: Layer }[], appDir: string | null, pagesDir: string | null = null): { modules: ModuleNode[]; moduleOf: Map<string, string> } {
   const stripSrc = (path: string) => path.replace(/^src\//, "");
   const pending: { path: string; layer: Layer; candidate: Candidate | { generic: string; name: string } }[] = [];
 
@@ -63,6 +63,11 @@ export function buildModules(files: { path: string; kind: FileKind; layer: Layer
       if (feature) pending.push({ path: file.path, layer: file.layer, candidate: { key: feature, label: feature, basis: "route" } });
       else if (["page", "layout", "special", "metadata"].includes(file.kind)) pending.push({ path: file.path, layer: file.layer, candidate: { key: "app-shell", label: "App shell", basis: "route" } });
       else pending.push({ path: file.path, layer: file.layer, candidate: { key: "unclassified", label: "Unclassified", basis: "unclassified" } });
+    } else if (pagesDir && file.path.startsWith(`${pagesDir}/`)) {
+      // In `pages/` the file name is part of the address too: `pages/blog/[slug].tsx`, `pages/about.tsx`.
+      const segments = file.path.slice(pagesDir.length + 1).replace(/\.[^./]+$/, "").split("/");
+      const feature = featureFromUrlSegments(segments.filter((segment) => segment !== "index" && !segment.startsWith("_")));
+      pending.push({ path: file.path, layer: file.layer, candidate: feature ? { key: feature, label: feature, basis: "route" } : { key: "app-shell", label: "App shell", basis: "route" } });
     } else if ((parts[0] === "components" || parts[0] === "lib") && parts.length > 2) {
       const folder = parts[1] as string;
       if (parts[0] === "lib" && GENERIC_FOLDERS.has(folder)) {

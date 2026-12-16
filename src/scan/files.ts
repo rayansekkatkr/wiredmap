@@ -94,16 +94,18 @@ export function hashContent(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 16);
 }
 
-/** Dependencies that live in the same monorepo. Their code sits outside the scanned folder. */
-export function workspacePackages(root: string): Set<string> {
+/** Names listed in package.json. `workspace` holds those that live in the same monorepo, outside the scanned folder. */
+export function packageDependencies(root: string): { all: Set<string>; workspace: Set<string> } {
   const file = join(root, "package.json");
-  if (!isRegularFile(file)) return new Set();
+  const none = { all: new Set<string>(), workspace: new Set<string>() };
+  if (!isRegularFile(file)) return none;
   try {
     const manifest = JSON.parse(readFileSync(file, "utf8")) as Record<string, Record<string, unknown> | undefined>;
     const dependencies = Object.entries({ ...manifest.devDependencies, ...manifest.dependencies });
-    return new Set(dependencies.filter(([, version]) => typeof version === "string" && /^(workspace:|file:|link:|portal:|\*$)/.test(version)).map(([name]) => name));
+    const workspace = dependencies.filter(([, version]) => typeof version === "string" && /^(workspace:|file:|link:|portal:|\*$)/.test(version));
+    return { all: new Set(dependencies.map(([name]) => name)), workspace: new Set(workspace.map(([name]) => name)) };
   } catch {
-    return new Set();
+    return none;
   }
 }
 
