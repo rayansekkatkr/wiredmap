@@ -2,9 +2,10 @@
  * Installs the package the way a user gets it, in an empty folder, and runs it on a small project.
  * A build that works here can still be broken once published, for example when a file is left out.
  *
- *   npm run check-package
+ *   npm run check-package                  the package as this folder would build it
+ *   npm run check-package -- --published   the one on npm that has the version of this folder
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,13 +18,14 @@ const check = (condition, message) => {
   console.log(`ok  ${message}`);
 };
 
-execFileSync(process.execPath, [join(root, "scripts/release.mjs"), "--pack"], { cwd: root, stdio: "inherit" });
-const archive = readdirSync(root).find((file) => file.endsWith(`-${version}.tgz`));
+const isPublished = process.argv.includes("--published");
+if (!isPublished) execFileSync(process.execPath, [join(root, "scripts/release.mjs"), "--pack"], { cwd: root, stdio: "inherit" });
+const archive = isPublished ? undefined : readdirSync(root).find((file) => file.endsWith(`-${version}.tgz`));
 const work = mkdtempSync(join(tmpdir(), "wiredmap-package-"));
 try {
-  cpSync(join(root, archive), join(work, "package.tgz"));
+  if (archive) cpSync(join(root, archive), join(work, "package.tgz"));
   writeFileSync(join(work, "package.json"), '{ "private": true }\n');
-  execFileSync("npm", ["install", "./package.tgz", "--no-audit", "--no-fund"], { cwd: work, stdio: "inherit", shell });
+  execFileSync("npm", ["install", archive ? "./package.tgz" : `${name}@${version}`, "--no-audit", "--no-fund"], { cwd: work, stdio: "inherit", shell });
 
   const installed = join(work, "node_modules", name);
   check(readFileSync(join(installed, "README.md"), "utf8") === readFileSync(join(root, "docs/npm/README.md"), "utf8"), "the package holds the README written for npm");
@@ -39,8 +41,15 @@ try {
     check(readFileSync(join(project, ".wiredmap/graph.json"), "utf8").includes(`"${expected}"`), `${fixture}: the graph links code to tables`);
     const html = readFileSync(join(project, ".wiredmap/map.html"), "utf8");
     check(html.length > 400_000 && html.includes("</html>"), `${fixture}: the map is one complete page`);
+    // A second run replaces files that exist, which Windows treats differently.
+    const again = execFileSync("npx", ["wiredmap", "map", "."], { cwd: project, encoding: "utf8", shell });
+    const left = readdirSync(join(project, ".wiredmap")).filter((file) => /tmp|\.part/.test(file));
+    check(/^Scanned/m.test(again) && left.length === 0, `${fixture}: a second run replaces the first`);
   }
+  check(execFileSync("npx", ["wiredmap", "--version"], { cwd: work, encoding: "utf8", shell }).trim() === version, "the command gives its version");
+  const wrong = spawnSync("npx", ["wiredmap", "map", "no-such-folder"], { cwd: work, encoding: "utf8", shell });
+  check(wrong.status !== 0 && !/\n\s+at /.test(wrong.stderr), "a wrong folder is explained without a stack trace");
 } finally {
   rmSync(work, { recursive: true, force: true });
-  rmSync(join(root, archive), { force: true });
+  if (archive) rmSync(join(root, archive), { force: true });
 }

@@ -14,6 +14,6 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src", "viewer", "test/*.ts", "eval"],
+  "include": ["src", "viewer", "test/*.ts", "test/browser", "eval"],
   "exclude": ["test/fixtures", "dist"]
 }
