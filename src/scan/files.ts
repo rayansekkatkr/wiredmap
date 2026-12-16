@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
-import ignore from "ignore";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { join, posix, relative, sep } from "node:path";
+import ignore, { type Ignore } from "ignore";
 
 export const CODE_EXTENSIONS = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const ALWAYS_IGNORED_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", "out", "coverage", ".turbo", ".vercel", "venv", ".venv", "__pycache__", "site-packages", ".tox", ".mypy_cache", ".yarn", ".pnpm-store", "bower_components", "__generated__"]);
@@ -27,11 +27,42 @@ export interface DiscoveredFiles {
   ignoredCount: number;
 }
 
+/** Reads a text file without the mark some Windows editors put at the start, which JSON does not allow. */
+export const readText = (path: string) => readFileSync(path, "utf8").replace(/^\uFEFF/, "");
+
+/**
+ * Settings that a repository's own configuration could use to start a program: Git would run a monitor or a content
+ * filter just to list changed files. They are emptied, so that scanning a project never runs anything it contains.
+ */
+const overrides = new Map<string, Record<string, string>>();
+function safeSettings(root: string): Record<string, string> {
+  const known = overrides.get(root);
+  if (known) return known;
+  const settings: [string, string][] = [["core.fsmonitor", "false"], ["diff.autoRefreshIndex", "false"]];
+  const asEnvironment = () => ({
+    // Without this, reading the state of a project can rewrite its index.
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_CONFIG_COUNT: String(settings.length),
+    ...Object.fromEntries(settings.flatMap(([key, value], index) => [[`GIT_CONFIG_KEY_${index}`, key], [`GIT_CONFIG_VALUE_${index}`, value]])),
+  });
+  overrides.set(root, asEnvironment());
+  // The person's own filters, such as Git LFS, are set outside the repository and stay as they are.
+  const listed = splitNul(git(root, ["config", "--show-scope", "--name-only", "-z", "--get-regexp", "^filter\\."]));
+  const names = new Set<string>();
+  for (let index = 0; index + 1 < listed.length; index += 2) {
+    const name = listed[index + 1]?.match(/^filter\.(.+)\.[^.]+$/)?.[1];
+    if (name && /^(local|worktree)$/.test(listed[index] as string)) names.add(name);
+  }
+  for (const name of names) settings.push([`filter.${name}.clean`, ""], [`filter.${name}.smudge`, ""], [`filter.${name}.process`, ""], [`filter.${name}.required`, "false"]);
+  const complete = asEnvironment();
+  overrides.set(root, complete);
+  return complete;
+}
+
 /** Argument array and no shell: a repository path can never become a command. */
 function git(root: string, args: string[]): string | null {
   try {
-    // A repository's own config may name a monitor program to run: never start it.
-    return execFileSync("git", ["-C", root, "-c", "core.fsmonitor=false", ...args], { maxBuffer: 256 * 1024 * 1024, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return execFileSync("git", ["-C", root, "-c", "core.fsmonitor=false", ...args], { maxBuffer: 256 * 1024 * 1024, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...safeSettings(root) } });
   } catch {
     return null;
   }
@@ -69,30 +100,105 @@ function isRegularFile(path: string): boolean {
   return lstatSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
+/** Tells the folders that are really in the project from the ones reached through a link, which could lead outside. */
+function folderCheck(root: string): (path: string) => boolean {
+  const start = realpathSync(root);
+  const known = new Map<string, boolean>([[".", true]]);
+  const check = (folder: string): boolean => {
+    const found = known.get(folder);
+    if (found !== undefined) return found;
+    const result = check(posix.dirname(folder)) && (lstatSync(join(start, folder), { throwIfNoEntry: false })?.isDirectory() ?? false);
+    known.set(folder, result);
+    return result;
+  };
+  return (path) => check(posix.dirname(path));
+}
+
+/** Lists a folder that is not in Git, leaving out what its `.gitignore` files name, at every depth. */
 function walk(root: string): string[] {
-  const matcher = ignore();
-  const gitignore = join(root, ".gitignore");
-  if (existsSync(gitignore)) matcher.add(readFileSync(gitignore, "utf8"));
   const found: string[] = [];
+  const rules: { base: string; matcher: Ignore }[] = [];
+  const isIgnored = (path: string) => {
+    let ignored = false;
+    // A deeper file has the last word, as in Git.
+    for (const { base, matcher } of rules) {
+      if (!path.startsWith(base)) continue;
+      const result = matcher.test(path.slice(base.length));
+      if (result.ignored) ignored = true;
+      else if (result.unignored) ignored = false;
+    }
+    return ignored;
+  };
   const visit = (dir: string) => {
+    const base = relative(root, dir).split(sep).join("/");
+    const gitignore = join(dir, ".gitignore");
+    const hasRules = isRegularFile(gitignore);
+    if (hasRules) rules.push({ base: base ? `${base}/` : "", matcher: ignore().add(readText(gitignore)) });
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.isSymbolicLink()) continue; // A link could point outside the project.
       const absolute = join(dir, entry.name);
       const rel = relative(root, absolute).split(sep).join("/");
       if (entry.isDirectory()) {
-        if (ALWAYS_IGNORED_DIRS.has(entry.name) || matcher.ignores(`${rel}/`)) continue;
+        if (ALWAYS_IGNORED_DIRS.has(entry.name) || isIgnored(`${rel}/`)) continue;
         visit(absolute);
-      } else if (entry.isFile() && !matcher.ignores(rel)) {
+      } else if (entry.isFile() && !isIgnored(rel)) {
         found.push(rel);
       }
     }
+    if (hasRules) rules.pop();
   };
   visit(root);
   return found;
 }
 
+const isTestName = (path: string) => /\.(test|spec|stories|cy)\.[cm]?[jt]sx?$|(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$/.test(path);
+const stem = (path: string) => path.replace(/\.[^./]+$/, "").replace(/\/(index|__init__)$/, "");
+
+/**
+ * A folder called `test` can hold the code of a feature, such as exams or A/B tests. What the rest of the project
+ * imports from one is kept, and so is what that code imports in turn.
+ */
+function importedByApp(root: string, kept: string[], left: string[]): Set<string> {
+  const byEnding = new Map<string, string[]>();
+  for (const path of left) {
+    if (isTestName(path)) continue;
+    const pieces = stem(path).split("/");
+    for (let start = 0; start < pieces.length; start++) {
+      const ending = pieces.slice(start).join("/");
+      (byEnding.get(ending) ?? byEnding.set(ending, []).get(ending))?.push(path);
+    }
+  }
+  const found = new Set<string>();
+  if (byEnding.size === 0) return found;
+  const queue = [...kept];
+  for (let path = queue.pop(); path !== undefined; path = queue.pop()) {
+    const text = readFileSync(join(root, path), "utf8");
+    const folder = posix.dirname(path);
+    const targets: string[] = [];
+    if (path.endsWith(".py")) {
+      for (const [, dots = "", module = "", names = ""] of text.matchAll(/^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+\(?([\w \t,\n]*)/gm)) {
+        const start = dots ? posix.join(folder, ...dots.slice(1).split("").map(() => "..")) : "";
+        const base = posix.join(start, module.replaceAll(".", "/"));
+        targets.push(base, ...names.split(",").map((name) => posix.join(base, (name.trim().split(/\s/)[0] ?? "") || ".")));
+      }
+      for (const [, module = ""] of text.matchAll(/^[ \t]*import[ \t]+([\w.]+)/gm)) targets.push(module.replaceAll(".", "/"));
+    } else {
+      for (const [, name = ""] of text.matchAll(/(?:\bfrom|\bimport|\brequire|\bimport\s*\(|\brequire\s*\()\s*\(?\s*["'`]([^"'`\n]+)["'`]/g)) targets.push(name.startsWith(".") ? posix.join(folder, name) : name.replace(/^([@~#][^/]*)?\//, ""));
+    }
+    for (const target of targets) {
+      for (const match of byEnding.get(stem(target)) ?? byEnding.get(target) ?? []) {
+        if (found.has(match)) continue;
+        found.add(match);
+        queue.push(match);
+      }
+    }
+  }
+  return found;
+}
+
 export function discoverFiles(root: string): DiscoveredFiles {
-  const all = gitFiles(root) ?? walk(root);
+  const inProject = folderCheck(root);
+  const all = (gitFiles(root) ?? walk(root)).filter(inProject);
   const code: string[] = [];
   const python: string[] = [];
   const prismaSchemas: string[] = [];
@@ -122,7 +228,10 @@ export function discoverFiles(root: string): DiscoveredFiles {
   let skippedTests = 0;
   for (const list of [code, python]) {
     if (list.length <= LARGE_PROJECT) continue;
-    const kept = list.filter((path) => !isTest(path));
+    const left = list.filter(isTest);
+    const others = list.filter((path) => !isTest(path));
+    const used = importedByApp(root, others, left);
+    const kept = [...others, ...left.filter((path) => used.has(path))];
     skippedTests += list.length - kept.length;
     list.splice(0, list.length, ...kept);
   }
@@ -146,7 +255,7 @@ export function listedDependencies(root: string, manifests: string[]): Set<strin
   return new Set(
     manifests.flatMap((path) => {
       try {
-        const manifest = JSON.parse(readFileSync(join(root, path), "utf8")) as Record<string, object | undefined>;
+        const manifest = JSON.parse(readText(join(root, path))) as Record<string, object | undefined>;
         return ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].flatMap((key) => Object.keys(manifest[key] ?? {}));
       } catch {
         return [];
@@ -160,7 +269,7 @@ export function localPackages(root: string, manifests: string[]): Map<string, Lo
   const files = (value: unknown): string[] => (typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(files) : []);
   for (const path of manifests) {
     try {
-      const manifest = JSON.parse(readFileSync(join(root, path), "utf8")) as { name?: unknown; exports?: unknown; source?: unknown; module?: unknown; main?: unknown; types?: unknown };
+      const manifest = JSON.parse(readText(join(root, path))) as { name?: unknown; exports?: unknown; source?: unknown; module?: unknown; main?: unknown; types?: unknown };
       if (typeof manifest.name !== "string" || found.has(manifest.name)) continue;
       const listed = manifest.exports;
       const bySubpath = listed && typeof listed === "object" && Object.keys(listed).some((key) => key.startsWith(".")) ? (listed as Record<string, unknown>) : { ".": listed };
@@ -191,7 +300,7 @@ export function packageDependencies(root: string): { all: Set<string>; workspace
   const none = { all: new Set<string>(), workspace: new Set<string>() };
   if (!isRegularFile(file)) return none;
   try {
-    const manifest = JSON.parse(readFileSync(file, "utf8")) as Record<string, Record<string, unknown> | undefined>;
+    const manifest = JSON.parse(readText(file)) as Record<string, Record<string, unknown> | undefined>;
     const dependencies = Object.entries({ ...manifest.devDependencies, ...manifest.dependencies });
     const workspace = dependencies.filter(([, version]) => typeof version === "string" && /^(workspace:|file:|link:|portal:|\*$)/.test(version));
     return { all: new Set(dependencies.map(([name]) => name)), workspace: new Set(workspace.map(([name]) => name)) };

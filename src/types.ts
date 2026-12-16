@@ -55,7 +55,10 @@ export interface SymbolNode {
 export interface AroundRef {
   /** The symbol that runs. */
   entry: string;
-  role: "layout" | "middleware";
+  /** `dependency` is what FastAPI's `Depends` runs. A guard can refuse a request, and a pipe checks or converts its data. */
+  role: "middleware" | "layout" | "guard" | "dependency" | "interceptor" | "pipe";
+  /** True when it only runs for some of the requests to this address. */
+  sometimes?: boolean;
 }
 
 export interface RouteHandler {
@@ -69,7 +72,10 @@ export interface RouteHandler {
 export type Framework = "next-app-router" | "next-pages-router" | "express" | "nestjs" | "fastapi";
 
 export interface RouteNode {
+  /** `route:/users`. When several servers of the project have this address, the others name their folder as well. */
   id: string;
+  /** Folder of the server that answers, empty at the root. */
+  app: string;
   /** The address as the framework writes it, without route groups, e.g. `/blog/[slug]` or `/users/:id`. */
   url: string;
   framework: Framework;
@@ -206,6 +212,8 @@ export interface Flow {
   entry: string;
   steps: FlowStep[];
   links: FlowLink[];
+  /** Changes when any file that the request goes through changes, however deep, with what runs around it. */
+  codeHash: string;
   /** Components this entry renders that lead to no data or service. */
   alsoRenders: string[];
   envVars: string[];
@@ -213,7 +221,7 @@ export interface Flow {
   /** Proven callers from inside the repository. */
   callers: Evidence[];
   /** What runs around the handler, such as layouts and middleware. It is not part of the handler's own path. */
-  around: { label: string; role: AroundRef["role"]; file: string; line?: number; models: string[]; services: string[]; rawSql: boolean; hasUnknowns: boolean }[];
+  around: { label: string; role: AroundRef["role"]; sometimes?: boolean; file: string; line?: number; models: string[]; services: string[]; rawSql: boolean; hasUnknowns: boolean }[];
   /** Places that might call this route but could not be proven. */
   possibleCallers: Evidence[];
   touches: {

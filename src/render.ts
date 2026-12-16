@@ -2,13 +2,14 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { packGraph } from "./pack.js";
+import { withoutSecrets } from "./scan/shared.js";
 import type { Explanations, Graph } from "./types.js";
 
 /** Embeds JSON in a script tag so that file names or agent text can never close it. */
 export function safeJson(value: unknown): string {
   const lineSeparator = String.fromCharCode(0x2028);
   const paragraphSeparator = String.fromCharCode(0x2029);
-  return JSON.stringify(value)
+  return withoutSecrets(JSON.stringify(value))
     .replace(/</g, "\\u003c")
     .replace(/>/g, "\\u003e")
     .replace(/&/g, "\\u0026")

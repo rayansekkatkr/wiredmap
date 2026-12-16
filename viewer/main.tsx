@@ -3,7 +3,7 @@ import { Background, BackgroundVariant, BaseEdge, Controls, EdgeLabelRenderer, H
 import { StrictMode, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { unpackGraph, type PackedGraph } from "../src/pack";
-import type { Edge, Evidence, Explanations, FileNode, Flow, FlowStep, Graph, Layer, ModuleNode, RouteNode } from "../src/types";
+import type { Edge, Evidence, Explanations, FileNode, Flow, FlowStep, Graph, Layer, ModuleNode, RouteNode, UnknownNote } from "../src/types";
 
 const graph = unpackGraph(JSON.parse(document.getElementById("wiredmap-graph")?.textContent ?? "{}") as PackedGraph);
 const explanations = JSON.parse(document.getElementById("wiredmap-explanations")?.textContent ?? "{}") as Explanations;
@@ -646,6 +646,8 @@ function evidenceSentence(from: string, to: string, link: Pick<Edge, "kind" | "d
   }
 }
 
+const ROLE_NAMES = { middleware: "Middleware", layout: "Layout", guard: "Guard", dependency: "Dependency", interceptor: "Interceptor", pipe: "Pipe" } as const;
+
 const databaseLabels = new Set(graph.services.filter((service) => service.category === "database").map((service) => service.label));
 
 /** A back end on its own is called from elsewhere, so a missing caller says nothing. */
@@ -660,7 +662,8 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
   const aroundDatabase = flow.around.some((item) => item.models.length > 0 || item.rawSql || item.services.some((label) => databases.has(label)));
   const around = flow.around
     .map((item) => ({ ...item, reaches: [...item.models.map((model) => `the ${model} table`), ...(item.rawSql ? ["raw SQL"] : []), ...item.services] }))
-    .filter((item) => item.reaches.length > 0 || item.hasUnknowns);
+    // Most layouts only draw. What can refuse or change a request is always shown.
+    .filter((item) => item.role !== "layout" || item.reaches.length > 0 || item.hasUnknowns);
   return (
     <>
       <div>
@@ -675,19 +678,19 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
       <Explained text={explanations.flows?.[flow.id]?.summary} />
       <Section title="What the scan proved">
         <ul className="facts">
-          {flow.touches.models.map((model) => (
-            <li key={model.name}>
+          {flow.touches.models.map((model, index) => (
+            <li key={index}>
               Uses the <strong>{model.name}</strong> table with <code>{model.ops.join(", ")}</code>
             </li>
           ))}
           {flow.touches.rawSql ? <li>Runs raw SQL. The tables it touches are not analysed.</li> : null}
-          {flow.touches.services.map((service) => (
-            <li key={service}>
+          {flow.touches.services.map((service, index) => (
+            <li key={index}>
               {databaseLabels.has(service) ? "Reaches a database through" : "Sends work to"} <strong>{service}</strong>
             </li>
           ))}
-          {flow.touches.externalHosts.map((host) => (
-            <li key={host}>
+          {flow.touches.externalHosts.map((host, index) => (
+            <li key={index}>
               Calls <strong>{host}</strong>
             </li>
           ))}
@@ -698,13 +701,16 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
       </Section>
       {around.length > 0 ? (
         <Section title={around.every((item) => item.role === "layout") ? "Layouts around it" : "Runs around it"}>
+          <p className="kicker">In the order the framework runs them. They can refuse a request before the code above runs.</p>
           <ul className="facts">
-            {around.map((item) => (
-              <li key={`${item.file}${item.label}${item.line ?? ""}`}>
+            {around.map((item, index) => (
+              <li key={index}>
+                <strong>{ROLE_NAMES[item.role]}</strong>{" "}
                 <button type="button" className="link-button" onClick={() => select({ type: "file", path: item.file })}>
                   {item.role === "layout" ? shortFile(item.file) : item.label}
                 </button>{" "}
-                {item.reaches.length > 0 ? `reaches ${item.reaches.join(", ")}` : "could not be fully analysed"}
+                {item.sometimes ? "runs for some requests, and " : ""}
+                {item.reaches.length > 0 ? `reaches ${item.reaches.join(", ")}` : item.hasUnknowns ? "could not be fully analysed" : "reaches no table or service"}
               </li>
             ))}
           </ul>
@@ -714,8 +720,8 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
         <Section title="Evidence for each link">
           <p className="kicker">Every way the code can go. One side of a condition may not run, and calls made together have no order.</p>
           <ul className="facts">
-            {ordered.map((link) => (
-              <li key={`${link.from}${link.to}${link.kind}${link.detail ?? ""}`}>
+            {ordered.map((link, index) => (
+              <li key={index}>
                 {evidenceSentence(stepLabel(link.from), stepLabel(link.to), link)}
                 <span className="note">
                   <SourceRef evidence={link.evidence} />
@@ -728,8 +734,8 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
       <Section title="Who reaches it">
         {flow.callers.length > 0 ? (
           <ul className="facts">
-            {flow.callers.map((caller) => (
-              <li key={`${caller.file}:${caller.line}`}>
+            {flow.callers.map((caller, index) => (
+              <li key={index}>
                 <SourceRef evidence={caller} />
               </li>
             ))}
@@ -743,8 +749,8 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
         )}
         {flow.possibleCallers.length > 0 ? (
           <ul className="facts" style={{ marginTop: 6 }}>
-            {flow.possibleCallers.map((caller) => (
-              <li key={`${caller.file}:${caller.line}`}>
+            {flow.possibleCallers.map((caller, index) => (
+              <li key={index}>
                 <span className="note">Possible, not proven:</span>
                 <SourceRef evidence={caller} />
               </li>
@@ -756,10 +762,10 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
       {flow.alsoRenders.length > 0 ? (
         <Section title="Also shows">
           <ul className="facts">
-            {flow.alsoRenders.map((id) => {
+            {flow.alsoRenders.map((id, index) => {
               const path = id.slice(0, id.lastIndexOf("#"));
               return (
-                <li key={id}>
+                <li key={index}>
                   <button type="button" className="link-button" onClick={() => select({ type: "file", path })}>
                     {id.slice(id.lastIndexOf("#") + 1)}
                   </button>
@@ -780,9 +786,9 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
       {flow.unknowns.length > 0 ? (
         <Section title="What could not be determined">
           <ul className="facts">
-            {flow.unknowns.map((note) => (
-              <li key={`${note.file}:${note.line}:${note.reason}`}>
-                {note.detail ?? note.reason}
+            {flow.unknowns.map((note, index) => (
+              <li key={index}>
+                {noteText(note)}
                 <span className="note">
                   <SourceRef evidence={note} />
                 </span>
@@ -793,6 +799,27 @@ function FlowSheet({ flow, select }: { flow: Flow; select: (selection: Selection
       ) : null}
     </>
   );
+}
+
+const REASON_TEXT: Record<UnknownNote["reason"], string> = {
+  "dynamic-import": "The code loaded here is chosen at runtime",
+  "dynamic-url": "The address is computed at runtime",
+  "unresolved-import": "This import could not be found",
+  "dynamic-model-access": "Possibly a database call that could not be read",
+  "unknown-model": "This table is not in the schema",
+  "client-passed": "The database client is handed to other code",
+  "injected-dependency": "What is used here is chosen elsewhere",
+  "shared-state": "A value kept elsewhere is used here",
+  "unreadable-code": "Part of this code could not be read",
+  "raw-sql": "Raw SQL is not analysed",
+  "dynamic-navigation": "The page it goes to is computed at runtime",
+  "unsupported-router": "This kind of route is not read",
+  "path-mention": "An address is mentioned without a proven request",
+};
+/** Some reasons come with a sentence, others with only a name such as a package. */
+function noteText(note: UnknownNote): string {
+  if (!note.detail) return REASON_TEXT[note.reason];
+  return /\s/.test(note.detail) ? note.detail : `${REASON_TEXT[note.reason]}: ${note.detail}`;
 }
 
 const REACH_TEXT: Record<FileNode["reach"], { label: string; tone: string; note?: string }> = {
@@ -846,8 +873,8 @@ function FileSheet({ file, select }: { file: FileNode; select: (selection: Selec
       {uses.length > 0 ? (
         <Section title={`Uses (${uses.length})`}>
           <ul className="facts">
-            {uses.slice(0, 40).map((edge) => (
-              <li key={`${edge.to}${edge.kind}${edge.detail ?? ""}`}>
+            {uses.slice(0, 40).map((edge, index) => (
+              <li key={index}>
                 <button type="button" className="link-button" onClick={() => openEndpoint(edge.to)}>
                   {endpointLabel(edge.to)}
                 </button>{" "}
@@ -862,8 +889,8 @@ function FileSheet({ file, select }: { file: FileNode; select: (selection: Selec
       {usedBy.length > 0 ? (
         <Section title={`Used by (${usedBy.length})`}>
           <ul className="facts">
-            {usedBy.slice(0, 40).map((edge) => (
-              <li key={`${edge.from}${edge.kind}${edge.detail ?? ""}`}>
+            {usedBy.slice(0, 40).map((edge, index) => (
+              <li key={index}>
                 <button type="button" className="link-button" onClick={() => openEndpoint(edge.from)}>
                   {endpointLabel(edge.from)}
                 </button>{" "}
@@ -901,10 +928,10 @@ function TerminalSheet({ id, select }: { id: string; select: (selection: Selecti
       <Section title={`Used by (${users.length})`}>
         {users.length === 0 ? <p className="empty-note">Nothing in the scanned code uses this directly.</p> : null}
         <ul className="facts">
-          {users.map((edge) => {
+          {users.map((edge, index) => {
             const path = fileOfEndpoint(edge.from);
             return (
-              <li key={`${edge.from}${edge.kind}${edge.detail ?? ""}`}>
+              <li key={index}>
                 <button type="button" className="link-button" onClick={() => path && select({ type: "file", path })}>
                   {path ? shortFile(path) : edge.from}
                 </button>{" "}
@@ -931,8 +958,8 @@ function Overview({ select, openFlowForRoute }: { select: (selection: Selection)
       <Explained text={explanations.overview} />
       <Section title="Worth checking">
         <ul className="facts">
-          {facts.modelsNotUsedByApp.map((item) => (
-            <li key={item.model}>
+          {facts.modelsNotUsedByApp.map((item, index) => (
+            <li key={index}>
               <button type="button" className="link-button" onClick={() => select({ type: "terminal", id: `model:${item.model}` })}>
                 {item.model}
               </button>{" "}
@@ -940,8 +967,8 @@ function Overview({ select, openFlowForRoute }: { select: (selection: Selection)
               <span className="note">{item.usedBy.length ? `Only used by ${item.usedBy.join(", ")}` : "Nothing in the code uses it."}</span>
             </li>
           ))}
-          {facts.apiRoutesWithoutCaller.map((item) => (
-            <li key={item.route}>
+          {facts.apiRoutesWithoutCaller.map((item, index) => (
+            <li key={index}>
               <button type="button" className="link-button" onClick={() => openFlowForRoute(item.route)}>
                 <code>{item.route}</code>
               </button>{" "}
@@ -949,8 +976,8 @@ function Overview({ select, openFlowForRoute }: { select: (selection: Selection)
               <span className="note">{item.possibleCallers.length ? `Possible: ${item.possibleCallers.map((c) => `${c.file}:${c.line}`).join(", ")}` : "No possible caller found either. An outside client may still use it."}</span>
             </li>
           ))}
-          {facts.filesWithoutReference.map((path) => (
-            <li key={path}>
+          {facts.filesWithoutReference.map((path, index) => (
+            <li key={index}>
               <button type="button" className="link-button" onClick={() => select({ type: "file", path })}>
                 <code>{path}</code>
               </button>{" "}
@@ -963,8 +990,8 @@ function Overview({ select, openFlowForRoute }: { select: (selection: Selection)
       {facts.pagesWithoutInboundLink.length > 0 ? (
         <Section title="Pages with no proven link to them">
           <ul className="facts">
-            {facts.pagesWithoutInboundLink.map((item) => (
-              <li key={item.route}>
+            {facts.pagesWithoutInboundLink.map((item, index) => (
+              <li key={index}>
                 <button type="button" className="link-button" onClick={() => openFlowForRoute(item.route)}>
                   <code>{item.route}</code>
                 </button>
@@ -976,8 +1003,8 @@ function Overview({ select, openFlowForRoute }: { select: (selection: Selection)
       ) : null}
       <Section title="What this scan cannot see">
         <ul className="facts">
-          {project.limits.map((limit) => (
-            <li key={limit}>{limit}</li>
+          {project.limits.map((limit, index) => (
+            <li key={index}>{limit}</li>
           ))}
         </ul>
       </Section>
@@ -996,8 +1023,8 @@ function LayerSheet({ layer, go }: { layer: Layer; go: (view: View) => void }) {
       {modules.length > 0 ? (
         <Section title="Groups">
           <ul className="facts">
-            {modules.map((module) => (
-              <li key={module.id}>
+            {modules.map((module, index) => (
+              <li key={index}>
                 <button type="button" className="link-button" onClick={() => go({ type: "map", layer, module: module.id })}>
                   {module.label}
                 </button>
@@ -1029,8 +1056,8 @@ function ModuleSheet({ module, select }: { module: ModuleNode; select: (selectio
       <Explained text={explanations.modules?.[module.id]?.summary} />
       <Section title={`Files (${module.files.length})`}>
         <ul className="facts">
-          {module.files.map((path) => (
-            <li key={path}>
+          {module.files.map((path, index) => (
+            <li key={index}>
               <button type="button" className="link-button" onClick={() => select({ type: "file", path })}>
                 <code>{path}</code>
               </button>
@@ -1101,19 +1128,19 @@ function App() {
   let sheet: ReactNode;
   if (selection?.type === "file") {
     const file = fileByPath.get(selection.path);
-    sheet = file ? <FileSheet file={file} select={setSelection} /> : null;
+    sheet = file ? <FileSheet key={file.path} file={file} select={setSelection} /> : null;
   } else if (selection?.type === "terminal") {
-    sheet = <TerminalSheet id={selection.id} select={setSelection} />;
+    sheet = <TerminalSheet key={selection.id} id={selection.id} select={setSelection} />;
   } else if (selection?.type === "step") {
     const step = flow?.steps.find((candidate) => candidate.id === selection.id);
-    if (step?.file && step.type === "symbol") sheet = <FileSheet file={fileByPath.get(step.file) as FileNode} select={setSelection} />;
-    else sheet = <TerminalSheet id={selection.id} select={setSelection} />;
+    if (step?.file && step.type === "symbol") sheet = <FileSheet key={step.file} file={fileByPath.get(step.file) as FileNode} select={setSelection} />;
+    else sheet = <TerminalSheet key={selection.id} id={selection.id} select={setSelection} />;
   } else if (flow) {
-    sheet = <FlowSheet flow={flow} select={setSelection} />;
+    sheet = <FlowSheet key={flow.id} flow={flow} select={setSelection} />;
   } else if (view.type === "map" && view.module && moduleById.get(view.module)) {
-    sheet = <ModuleSheet module={moduleById.get(view.module) as ModuleNode} select={setSelection} />;
+    sheet = <ModuleSheet key={view.module} module={moduleById.get(view.module) as ModuleNode} select={setSelection} />;
   } else if (view.type === "map" && view.layer) {
-    sheet = <LayerSheet layer={view.layer} go={go} />;
+    sheet = <LayerSheet key={view.layer} layer={view.layer} go={go} />;
   } else {
     sheet = <Overview select={setSelection} openFlowForRoute={openFlowForRoute} />;
   }

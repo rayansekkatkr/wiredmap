@@ -1,5 +1,6 @@
 import { Node, type ClassDeclaration } from "ts-morph";
 import type { ModelNode } from "../types.js";
+import { packageRoot } from "./packages.js";
 
 export type OrmFlavour = "typeorm" | "mongoose";
 
@@ -31,7 +32,8 @@ export function modelFromClass(file: string, declaration: ClassDeclaration, deco
   const name = declaration.getName();
   if (!name) return null;
   for (const decorator of declaration.getDecorators()) {
-    const from = decoratorPackage(decorator.getName());
+    const written = decoratorPackage(decorator.getName());
+    const from = written && packageRoot(written);
     const flavour: OrmFlavour | null = decorator.getName() === "Entity" && from === "typeorm" ? "typeorm" : decorator.getName() === "Schema" && from === "@nestjs/mongoose" ? "mongoose" : null;
     if (!flavour) continue;
     const argument = decorator.getArguments()[0];

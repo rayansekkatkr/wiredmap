@@ -1,4 +1,5 @@
 import type { FileKind, RouteHandler, RouteNode } from "../types.js";
+import { appFolder } from "./shared.js";
 
 export const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 const METADATA_FILES = /^(sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image)\.(ts|tsx|js|jsx)$/;
@@ -47,11 +48,12 @@ export function usesNext(files: string[], dependencies: Set<string>): boolean {
   return dependencies.has("next") || files.some((file) => /^next\.config\.[cm]?[jt]s$/.test(file) || /^(src\/)?pages\/_(app|document)\.[jt]sx?$/.test(file));
 }
 
-export function classifyFile(path: string, appDir: string | null, pagesDir: string | null = null): FileKind {
+/** `isUsed` is for a file in a folder called `test` that the app itself imports. */
+export function classifyFile(path: string, appDir: string | null, pagesDir: string | null = null, isUsed = false): FileKind {
   const name = path.split("/").pop() ?? path;
   // `app/api/test/route.ts` is an address like any other, so only what comes before the routes folder counts.
   const isRoute = (appDir !== null && path.startsWith(`${appDir}/`) && /^(page|layout|route)\.[jt]sx?$/.test(name)) || (pagesDir !== null && path.startsWith(`${pagesDir}/`));
-  if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(name) || /(^|\/)__tests__\//.test(path) || (!isRoute && /(^|\/)(tests?|e2e)\//.test(path))) return "test";
+  if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(name) || /(^|\/)__tests__\//.test(path) || (!isRoute && !isUsed && /(^|\/)(tests?|e2e)\//.test(path))) return "test";
   if (appDir && path.startsWith(`${appDir}/`)) {
     if (/^page\.[jt]sx?$/.test(name)) return "page";
     if (/^layout\.[jt]sx?$/.test(name)) return "layout";
@@ -93,7 +95,7 @@ export function buildPagesRoutes(files: string[], pagesDir: string | null, expor
     const methods = kind === "route" ? methodsOf(file) : [];
     const handler: RouteHandler = { entries, file, around: layouts.map((layout) => ({ entry: `${layout}#default`, role: "layout" })) };
     if (kind === "route") handler.method = methods.length === 1 ? (methods[0] as string) : "ANY";
-    routes.push({ id: `route:${url}`, url, framework: "next-pages-router", kind: kind === "route" ? "api" : "page", file, methods, groups: [], layouts, entrySymbols: entries, handlers: [handler] });
+    routes.push({ id: `route:${url}`, app: appFolder(`${pagesDir}/x`), url, framework: "next-pages-router", kind: kind === "route" ? "api" : "page", file, methods, groups: [], layouts, entrySymbols: entries, handlers: [handler] });
   }
   return routes;
 }
@@ -123,6 +125,7 @@ export function buildRoutes(
       const methods = exported.filter((name) => HTTP_METHODS.has(name));
       routes.push({
         id: `route:${parsed.url}`,
+        app: appFolder(file),
         url: parsed.url,
         framework: "next-app-router",
         kind: "api",
@@ -141,6 +144,7 @@ export function buildRoutes(
       const entrySymbols = PAGE_ENTRY_EXPORTS.filter((name) => exported.includes(name)).map((name) => `${file}#${name}`);
       routes.push({
         id: `route:${parsed.url}`,
+        app: appFolder(file),
         url: parsed.url,
         framework: "next-app-router",
         kind: "page",
@@ -156,6 +160,7 @@ export function buildRoutes(
       const url = parsed.url === "/" ? `/${name}` : `${parsed.url}/${name}`;
       routes.push({
         id: `route:${url}`,
+        app: appFolder(file),
         url,
         framework: "next-app-router",
         kind: "metadata",
@@ -224,4 +229,59 @@ export function routeMatcher(url: string): RegExp {
     })
     .join("");
   return new RegExp(`^${pattern || "/"}/?$`);
+}
+
+/** Compiles one `matcher` of a Next.js middleware, such as `/admin/:path*` or `/((?!api|_next).*)`. Null when it is not valid. */
+export function middlewareMatcher(source: string): RegExp | null {
+  let pattern = "";
+  let index = 0;
+  /** Reads `(...)` with what it nests, and returns what is inside. */
+  const group = (): string | null => {
+    let depth = 0;
+    for (let end = index; end < source.length; end++) {
+      if (source[end] === "\\") end++;
+      else if (source[end] === "(") depth++;
+      else if (source[end] === ")" && --depth === 0) {
+        const inside = source.slice(index + 1, end);
+        index = end + 1;
+        return inside;
+      }
+    }
+    return null;
+  };
+  while (index < source.length) {
+    const named = source.slice(index).match(/^(\/?):(\w+)/);
+    const bare = source.slice(index).match(/^(\/?)\(/);
+    if (!named && !bare) {
+      pattern += (source[index] as string).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      index++;
+      continue;
+    }
+    const prefix = (named ?? bare)?.[1] ?? "";
+    index += named ? named[0].length : prefix.length;
+    let inside = "[^/]+?";
+    if (source[index] === "(") {
+      const found = group();
+      if (found === null) return null;
+      inside = found;
+    }
+    const repeat = /[*+?]/.test(source[index] ?? "") ? source[index++] : "";
+    const slash = prefix ? "\\/" : "";
+    if (repeat === "*") pattern += `(?:${slash}(?:${inside})(?:\\/(?:${inside}))*)?`;
+    else if (repeat === "+") pattern += `${slash}(?:${inside})(?:\\/(?:${inside}))*`;
+    else pattern += repeat === "?" ? `(?:${slash}(?:${inside}))?` : `${slash}(?:${inside})`;
+  }
+  try {
+    return new RegExp(`^${pattern || "\\/"}\\/?$`, "i");
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a middleware with this matcher runs for a route: for every request, for some, or never. */
+export function middlewareCovers(source: string, matcher: RegExp, url: string): "always" | "sometimes" | "never" {
+  if (matcher.test(samplePath(url))) return "always";
+  // `/blog/private` is one of the addresses of `/blog/[slug]`.
+  const example = source.replace(/:(\w+)(\([^)]*\))?[*+?]?/g, "x").replace(/\(.*\)[*+?]?/g, "x");
+  return url.includes("[") && routeMatcher(url).test(example) ? "sometimes" : "never";
 }

@@ -1,4 +1,5 @@
 import { hashContent } from "./scan/files.js";
+import { SECRET_SHAPES } from "./scan/shared.js";
 import { SCHEMA_VERSION, type Explanations, type Graph } from "./types.js";
 
 export interface ExplainTodo {
@@ -23,16 +24,16 @@ function flowNeedsText(flow: Graph["flows"][number]): boolean {
 /**
  * One hash for a group or a request, which changes when any file behind it does. A request also depends on the guards,
  * middleware and layouts around it, and on what it was found to reach. The overview only follows the app's pages,
- * routes, tables and services, so that fixing a typo does not ask for a new one.
+ * routes and their methods, tables and services, so that fixing a typo does not ask for a new one.
  */
 function fingerprints(graph: Graph): { overview: string; modules: Map<string, string>; flows: Map<string, string> } {
   const fileHash = new Map(graph.files.map((file) => [file.path, file.hash]));
   const combine = (paths: Iterable<string>) => hashContent([...new Set(paths)].sort().map((path) => `${path}:${fileHash.get(path) ?? ""}`).join("\n"));
-  const overview = [...graph.routes.map((route) => `route:${route.url}`), ...graph.models.map((model) => `model:${model.name}`), ...graph.services.map((service) => `service:${service.label}`)];
+  const overview = [...graph.routes.map((route) => `route:${route.url} ${[...route.methods].sort().join()}`), ...graph.models.map((model) => `model:${model.name}`), ...graph.services.map((service) => `service:${service.label}`)];
   return {
     overview: hashContent([...new Set(overview)].sort().join("\n")),
     modules: new Map(graph.modules.map((module) => [module.id, combine(module.files)])),
-    flows: new Map(graph.flows.map((flow) => [flow.id, hashContent([combine([...flow.steps.flatMap((step) => step.file ?? []), ...flow.around.map((item) => item.file)]), JSON.stringify(flow.touches), JSON.stringify(flow.around), flow.unknowns.length, flow.allSteps ?? 0].join("\n"))])),
+    flows: new Map(graph.flows.map((flow) => [flow.id, hashContent([combine([...flow.steps.flatMap((step) => step.file ?? []), ...flow.around.map((item) => item.file)]), flow.codeHash, JSON.stringify(flow.touches), JSON.stringify(flow.around), flow.unknowns.length, flow.allSteps ?? 0].join("\n"))])),
   };
 }
 
@@ -70,8 +71,6 @@ export interface ValidationReport {
 }
 
 const MAX_SUMMARY_LENGTH = 800;
-// Agent text is embedded in a shareable page, so anything shaped like a credential is refused.
-const SECRET_SHAPES = /(sk_(live|test)_[A-Za-z0-9]{8,}|sk-[A-Za-z0-9_-]{16,}|re_[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}|postgres(ql)?:\/\/[^\s]+:[^\s]+@)/;
 
 function checkText(where: string, text: unknown, errors: string[]): text is string {
   if (typeof text !== "string" || text.trim().length === 0) {
@@ -82,6 +81,7 @@ function checkText(where: string, text: unknown, errors: string[]): text is stri
     errors.push(`${where}: summary is longer than ${MAX_SUMMARY_LENGTH} characters`);
     return false;
   }
+  // Agent text is embedded in a shareable page, so anything shaped like a credential is refused.
   if (SECRET_SHAPES.test(text)) {
     errors.push(`${where}: summary looks like it contains a credential`);
     return false;
@@ -93,14 +93,19 @@ export function validateExplanations(graph: Graph, input: unknown): ValidationRe
   const errors: string[] = [];
   const stale: string[] = [];
   const notInScan: string[] = [];
-  const raw = (input ?? {}) as Partial<Explanations>;
+  const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!isObject(input)) errors.push("the file must hold one JSON object");
+  const raw = (isObject(input) ? input : {}) as Partial<Explanations>;
+  for (const key of ["language", "generatedBy", "overview", "overviewHash"] as const) {
+    if (raw[key] !== undefined && typeof raw[key] !== "string") errors.push(`${key} must be text`);
+  }
   const clean = emptyExplanations(typeof raw.language === "string" ? raw.language : "en");
-  if (raw.schemaVersion !== SCHEMA_VERSION) errors.push(`schemaVersion must be ${SCHEMA_VERSION}`);
+  if (isObject(input) && raw.schemaVersion !== SCHEMA_VERSION) errors.push(`schemaVersion must be ${SCHEMA_VERSION}`);
   if (typeof raw.generatedBy === "string") clean.generatedBy = raw.generatedBy.slice(0, 80);
   const current = fingerprints(graph);
   // An overview written before it had a hash is kept, and the agent is asked to check it.
-  if (raw.overview !== undefined && raw.overviewHash !== undefined && raw.overviewHash !== current.overview) stale.push("overview");
-  else if (raw.overview !== undefined && checkText("overview", raw.overview, errors)) {
+  if (typeof raw.overview === "string" && raw.overviewHash !== undefined && raw.overviewHash !== current.overview) stale.push("overview");
+  else if (typeof raw.overview === "string" && checkText("overview", raw.overview, errors)) {
     clean.overview = raw.overview;
     if (raw.overviewHash !== undefined) clean.overviewHash = raw.overviewHash;
   }
@@ -111,10 +116,16 @@ export function validateExplanations(graph: Graph, input: unknown): ValidationRe
     { name: "flows", hashes: current.flows },
   ] as const;
   for (const { name, hashes } of sections) {
-    for (const [id, entry] of Object.entries(raw[name] ?? {})) {
+    const section: unknown = raw[name] ?? {};
+    if (!isObject(section)) {
+      errors.push(`${name} must be an object`);
+      continue;
+    }
+    for (const [id, entry] of Object.entries(section)) {
       const hash = hashes.get(id);
-      if (hash === undefined) notInScan.push(id);
-      else if (entry?.hash !== hash) stale.push(id);
+      if (!isObject(entry) || typeof entry.hash !== "string") errors.push(`${name}["${id}"] must be an object with a hash and a summary`);
+      else if (hash === undefined) notInScan.push(id);
+      else if (entry.hash !== hash) stale.push(id);
       else if (checkText(`${name}["${id}"]`, entry.summary, errors)) clean[name][id] = { hash, summary: entry.summary };
     }
   }

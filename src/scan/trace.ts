@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AroundRef, Edge, EdgeKind, Evidence, Facts, FileNode, Flow, FlowLink, FlowStep, ModelNode, RouteNode, ServiceNode, SymbolNode, UnknownNote } from "../types.js";
 
 /** Holds code that runs when a file is imported. */
@@ -39,6 +40,9 @@ interface Indexed {
   leads: number[][];
   /** Symbols that read a setting. */
   settings: { number: number; names: string[] }[];
+  /** Files by number, and the file of each symbol or -1, to tell quickly which files a request goes through. */
+  files: string[];
+  fileOf: Int32Array;
   /** The `<module>` that runs when a symbol's file is imported, or -1. */
   moduleOf: Int32Array;
   /** Which search last saw each symbol. */
@@ -74,6 +78,13 @@ function indexOf(adjacency: Adjacency): Indexed {
     const file = name.includes("#") ? fileOf(name) : null;
     modules[number] = file !== null && !adjacency.startupFiles.has(file) ? numberOf(`${file}#${MODULE_SYMBOL}`) : -1;
   }
+  const fileNumbers = new Map<string, number>();
+  const homes = Int32Array.from(names, (name) => {
+    if (!name.includes("#")) return -1;
+    const file = fileOf(name);
+    if (!fileNumbers.has(file)) fileNumbers.set(file, fileNumbers.size);
+    return fileNumbers.get(file) as number;
+  });
   const incoming: number[][] = names.map(() => []);
   outgoing.forEach((links, from) => links.forEach(({ to, ends, leads }) => (ends || leads) && (incoming[to] as number[]).push(from)));
   const leads = names.map((_, number) => [...new Set((outgoing[number] ?? []).filter((link) => link.leads).map((link) => link.to))]);
@@ -81,7 +92,7 @@ function indexOf(adjacency: Adjacency): Indexed {
     const found = links.filter(({ edge }) => edge.kind === "reads-env").map(({ edge }) => edge.to.slice(4));
     return found.length > 0 ? [{ number, names: found }] : [];
   });
-  const index: Indexed = { names, numbers, outgoing, incoming, leads, settings, moduleOf: Int32Array.from(modules), seen: new Int32Array(names.length), search: 0 };
+  const index: Indexed = { names, numbers, outgoing, incoming, leads, settings, files: [...fileNumbers.keys()], fileOf: homes, moduleOf: Int32Array.from(modules), seen: new Int32Array(names.length), search: 0 };
   indexes.set(adjacency, index);
   return index;
 }
@@ -203,11 +214,15 @@ function shortestPaths(index: Indexed, entries: number[]): Set<number> {
   return kept;
 }
 
-type Surrounding = Flow["around"][number] & { database: boolean };
+type Surrounding = Flow["around"][number] & { database: boolean; code: Set<string> };
+
+/** The order in which a framework runs what surrounds a request. Those with the same role keep the order of the code. */
+const ROLE_ORDER: AroundRef["role"][] = ["middleware", "layout", "guard", "dependency", "interceptor", "pipe"];
 
 interface TraceInput {
   /** Shared by every request, so that each thing is worked out once. */
   surroundings: Map<string, Surrounding>;
+  hashes: Map<string, string>;
   stepOf: Map<string, FlowStep>;
   /** Files with a part that could not be read. */
   unreadable: Set<string>;
@@ -335,9 +350,9 @@ export function traceFlow(input: TraceInput): Flow {
   });
 
   const touches = collectTouches(reached, adjacency, input.services);
-  const around = input.around.map(({ entry, role }) => {
+  const around = [...input.around].sort((a, b) => ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role)).map(({ entry, role, sometimes }) => {
     // The same middleware runs around many routes, so what it reaches is worked out once.
-    const key = `${role}|${entry}`;
+    const key = `${role}|${sometimes ?? false}|${entry}`;
     const known = input.surroundings.get(key);
     if (known) return known;
     const found = reach([entry], adjacency);
@@ -348,6 +363,7 @@ export function traceFlow(input: TraceInput): Flow {
     const item: Surrounding = {
       label: role === "layout" ? fileOf(entry) : name,
       role,
+      ...(sometimes ? { sometimes } : {}),
       file: fileOf(entry),
       ...(symbol ? { line: symbol.line } : {}),
       models: [...touched.models.keys()].sort(),
@@ -355,10 +371,16 @@ export function traceFlow(input: TraceInput): Flow {
       rawSql: touched.rawSql,
       hasUnknowns: input.unknowns.some((note) => reachedAround.has(note.owner)),
       database: touched.database,
+      code: new Set([...reachedAround].filter((id) => id.includes("#")).map(fileOf)),
     };
     input.surroundings.set(key, item);
     return item;
   });
+
+  const passed = new Uint8Array(index.files.length);
+  for (const number of reached) if ((index.fileOf[number] as number) >= 0) passed[index.fileOf[number] as number] = 1;
+  const code = new Set([...index.files.filter((_, number) => passed[number] === 1), ...others.filter((id) => id.includes("#")).map(fileOf), ...around.flatMap((item) => [...item.code])]);
+  const codeHash = createHash("sha256").update([...code].sort().map((file) => `${file}:${input.hashes.get(file) ?? ""}`).join("\n")).digest("hex").slice(0, 16);
 
   const callers: Evidence[] = [];
   const possibleCallers: Evidence[] = [];
@@ -378,13 +400,14 @@ export function traceFlow(input: TraceInput): Flow {
     entry: entries[0] ?? "",
     steps,
     links,
+    codeHash,
     alsoRenders: [...alsoRenders],
     envVars: [...envVars].sort(),
     ...(isLong ? { allSteps: reached.length } : {}),
     unknowns,
     callers,
     possibleCallers,
-    around: around.map(({ database: _database, ...item }) => item),
+    around: around.map(({ database: _database, code: _code, ...item }) => item),
     touches: {
       models: [...touches.models].map(([name, ops]) => ({ name, ops: [...ops].sort() })),
       services: [...touches.services].sort(),
@@ -402,7 +425,8 @@ export function buildFlows(
   symbols: Map<string, SymbolNode>,
   models: Map<string, ModelNode>,
   services: Map<string, ServiceNode>,
-  unknowns: UnknownNote[]
+  unknowns: UnknownNote[],
+  hashes: Map<string, string>
 ): Flow[] {
   const flows: Flow[] = [];
   const requests = new Map<string, Edge[]>();
@@ -410,12 +434,14 @@ export function buildFlows(
     if (edge.kind === "fetches-route" || edge.kind === "links-to-route") (requests.get(edge.to) ?? requests.set(edge.to, []).get(edge.to))?.push(edge);
   }
   const unreadable = new Set(unknowns.filter((note) => note.reason === "unreadable-code").map((note) => note.file));
-  const common = { surroundings: new Map<string, Surrounding>(), stepOf: new Map<string, FlowStep>(), unreadable, requests, adjacency, symbols, models, services, unknowns };
+  const common = { surroundings: new Map<string, Surrounding>(), hashes, stepOf: new Map<string, FlowStep>(), unreadable, requests, adjacency, symbols, models, services, unknowns };
   for (const route of routes) {
     if (route.kind === "metadata") continue;
     for (const { method, entries, file, around } of route.handlers) {
-      const label = method ? `${method} ${route.url}` : route.url;
-      const id = method ? `${method} ${route.id.slice("route:".length)}` : label;
+      const name = route.id.slice("route:".length);
+      const id = method ? `${method} ${name}` : name;
+      // Two servers with the same address are told apart by their folder.
+      const label = route.prefixUnknown ? (method ? `${method} ${route.url}` : route.url) : id;
       flows.push(traceFlow({ ...common, id, label, routeId: route.id, ...(method ? { method, methods: route.handlers.map((handler) => handler.method as string) } : {}), entries, around, routeFile: file }));
     }
   }
