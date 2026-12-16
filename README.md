@@ -6,6 +6,8 @@ See how your AI-built Next.js app is actually wired.
 
 wiredmap scans a Next.js project and turns it into an interactive map: what the app is made of, what happens on each route, and what each file does in plain language. Every solid wire on the map points to the file and line of code that proves it. When the scan cannot prove a link, the map says so.
 
+**[Open the live demo](https://rayansekkatkr.github.io/wiredmap/)**: the map of a real portfolio site, with nothing to install.
+
 ![Application map of a real Next.js project](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/application-map.png)
 
 ## The problem
@@ -224,6 +226,7 @@ src/
 viewer/             The map interface (React Flow and dagre)
 skills/wiredmap/    The Agent Skill
 test/               Test suite and fixtures
+demo/               Explanations and build script for the live demo
 eval/               Accuracy checks and hand-written expectations
 docs/decisions.md   Why the project is built this way
 ```
