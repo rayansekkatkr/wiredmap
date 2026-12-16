@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { join, resolve } from "node:path";
 import { buildTodo, emptyExplanations, validateExplanations } from "./explain.js";
-import { packGraph, unpackGraph, type PackedGraph } from "./pack.js";
+import { graphProblem, packGraph, unpackGraph, type PackedGraph } from "./pack.js";
 import { loadViewerAssets, renderHtml } from "./render.js";
+import { readText } from "./scan/files.js";
 import { ProjectTooLarge, scanProject, TOOL_VERSION } from "./scan/index.js";
+import { withoutSecrets } from "./scan/shared.js";
 import type { Explanations, Graph } from "./types.js";
 
 const USAGE = `wiredmap ${TOOL_VERSION}: an evidence-backed architecture map for Next.js, Express, NestJS and FastAPI projects.
@@ -15,6 +17,7 @@ Usage:
   wiredmap scan [path] [--out dir] [--language en]   Analyse a project. Writes graph.json and explain-todo.json.
   wiredmap render [path] [--out dir]                 Validate explanations.json and write map.html.
   wiredmap map [path] [--out dir]                    scan, then render.
+  wiredmap --version
 
 The project is only read, and its code is never executed.
 Output goes to <path>/.wiredmap unless --out is given.
@@ -25,28 +28,35 @@ interface Options {
   command: string;
   path: string;
   out: string;
+  /** False for the usual `.wiredmap` folder inside the project. */
+  isOutGiven: boolean;
   language: string;
 }
 
-function parseArguments(argv: string[]): Options | null {
-  const [command, ...rest] = argv;
-  if (!command || command === "--help" || command === "-h" || command === "help") return null;
-  let path = ".";
+const COMMANDS = ["scan", "render", "map"];
+
+/** Returns the options, or what is wrong with them. */
+function parseArguments(argv: string[]): Options | string {
+  const [command = "", ...rest] = argv;
+  if (!COMMANDS.includes(command)) return `Unknown command "${command}". Use ${COMMANDS.join(", ")} or --help.`;
+  let path: string | undefined;
   let out: string | undefined;
   let language = "en";
   for (let index = 0; index < rest.length; index++) {
     const argument = rest[index] as string;
-    if (argument === "--out" || argument === "--language") {
-      const value = rest[++index];
-      if (!value || value.startsWith("-")) return null;
-      if (argument === "--out") out = value;
-      else language = value;
-    }
-    else if (argument.startsWith("-")) return null;
+    const [name = "", joined] = argument.startsWith("--") && argument.includes("=") ? [argument.slice(0, argument.indexOf("=")), argument.slice(argument.indexOf("=") + 1)] : [argument];
+    if (name === "--out" || name === "--language") {
+      const value = joined ?? rest[++index];
+      if (!value || (joined === undefined && value.startsWith("-"))) return `${name} needs a value.`;
+      if (name === "--out") out = value;
+      else if (/^[a-z]{2,3}([-_][a-z0-9]{2,8})*$/i.test(value)) language = value;
+      else return `"${value}" is not a language code, such as en, fr or pt-BR.`;
+    } else if (argument.startsWith("-")) return `Unknown option "${argument}".`;
+    else if (path !== undefined) return `Give one folder, not two: "${path}" and "${argument}".`;
     else path = argument;
   }
-  const root = resolve(path);
-  return { command, path: root, out: resolve(out ?? join(root, ".wiredmap")), language };
+  const root = resolve(path ?? ".");
+  return { command, path: root, out: resolve(out ?? join(root, ".wiredmap")), isOutGiven: out !== undefined, language };
 }
 
 /** A problem the person can fix, shown without a stack trace. */
@@ -54,7 +64,7 @@ class InputError extends Error {}
 
 function readJson(file: string): unknown {
   try {
-    return JSON.parse(readFileSync(file, "utf8"));
+    return JSON.parse(readText(file));
   } catch (error) {
     throw new InputError(`${file} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -72,18 +82,44 @@ function writeLines(value: object): string {
   return `{\n${Object.entries(value).map(entry).join(",\n")}\n}\n`;
 }
 
+/**
+ * Creates the output folder. A repository could contain `.wiredmap` as a link to another folder of the computer,
+ * so the usual folder is only used when it is a real one.
+ */
+function prepareOutput({ out, isOutGiven }: Options) {
+  const found = lstatSync(out, { throwIfNoEntry: false });
+  if (found?.isSymbolicLink() && !isOutGiven) throw new InputError(`${out} is a link to another folder. Remove it, or choose a folder with --out.`);
+  if (found && !statSync(out, { throwIfNoEntry: false })?.isDirectory()) throw new InputError(`${out} is not a folder.`);
+  mkdirSync(out, { recursive: true });
+}
+
+/** Writes beside the old file, then swaps them: a link is replaced instead of followed, and a stopped run leaves no half file. */
+function writeOutput(options: Options, name: string, text: string): string {
+  const file = join(options.out, name);
+  if (lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) throw new InputError(`${file} is a folder.`);
+  const waiting = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(waiting, text, { flag: "wx" });
+    renameSync(waiting, file);
+  } catch (error) {
+    rmSync(waiting, { force: true });
+    throw error;
+  }
+  return file;
+}
+
 function runScan(options: Options): Graph {
   const { graph } = scanProject(options.path);
-  mkdirSync(options.out, { recursive: true });
-  writeFileSync(join(options.out, "graph.json"), writeLines(packGraph(graph)));
+  prepareOutput(options);
+  const written = writeOutput(options, "graph.json", withoutSecrets(writeLines(packGraph(graph))));
   const existing = validateExplanations(graph, readExplanations(options.out, options.language)).clean;
   const todo = buildTodo(graph, existing);
-  writeFileSync(join(options.out, "explain-todo.json"), JSON.stringify(todo, null, 2));
+  writeOutput(options, "explain-todo.json", withoutSecrets(JSON.stringify(todo, null, 2)));
   const { stats } = graph;
   console.log(`Scanned ${stats.filesAnalysed} files in ${stats.scanMs} ms: ${graph.routes.length} routes, ${graph.models.length} models, ${graph.services.length} services, ${stats.edgesProven} proven links, ${stats.unknowns} unknowns.`);
   if (graph.routes.length === 0) console.log(`Note: ${graph.project.limits[0]}`);
   console.log(`To explain: ${todo.files.length} files, ${todo.modules.length} modules, ${todo.flows.length} flows.`);
-  console.log(`Wrote ${join(options.out, "graph.json")}`);
+  console.log(`Wrote ${written}`);
   return graph;
 }
 
@@ -93,12 +129,17 @@ function runRender(options: Options): boolean {
     console.error(`No scan found at ${graphFile}. Run "wiredmap scan" first.`);
     return false;
   }
-  const packed = readJson(graphFile) as PackedGraph;
-  if (packed.tool?.version !== TOOL_VERSION) {
+  const packed = readJson(graphFile) as PackedGraph | null;
+  if (typeof packed?.tool?.version === "string" && packed.tool.version !== TOOL_VERSION) {
     console.error(`${graphFile} was written by another version of wiredmap. Run "wiredmap scan" again.`);
     return false;
   }
-  const graph = unpackGraph(packed);
+  const problem = graphProblem(packed);
+  if (problem) {
+    console.error(`${graphFile} is damaged: ${problem}. Run "wiredmap scan" again.`);
+    return false;
+  }
+  const graph = unpackGraph(packed as PackedGraph);
   const report = validateExplanations(graph, readExplanations(options.out, options.language));
   if (report.errors.length > 0) {
     console.error(`explanations.json has ${report.errors.length} problem(s):`);
@@ -108,8 +149,8 @@ function runRender(options: Options): boolean {
   if (report.stale.length > 0) console.log(`Dropped ${report.stale.length} explanation(s) whose hash does not match the current code: ${report.stale.join(", ")}`);
   if (report.notInScan.length > 0) console.log(`Dropped ${report.notInScan.length} explanation(s) about something that is not in the scan: ${report.notInScan.join(", ")}`);
   const clean: Explanations = report.clean;
-  const output = join(options.out, "map.html");
-  writeFileSync(output, renderHtml(graph, clean, loadViewerAssets()));
+  prepareOutput(options);
+  const output = writeOutput(options, "map.html", renderHtml(graph, clean, loadViewerAssets()));
   console.log(`${report.missing} item(s) still have no explanation.`);
   console.log(`Wrote ${output}`);
   printLeads(graph);
@@ -129,29 +170,29 @@ function printLeads(graph: Graph) {
 }
 
 function main(): number {
-  const options = parseArguments(process.argv.slice(2));
-  if (!options) {
+  const argv = process.argv.slice(2);
+  if (argv.length === 0 || argv.some((argument) => argument === "--help" || argument === "-h") || argv[0] === "help") {
     console.log(USAGE);
-    return process.argv.length > 2 && !["--help", "-h", "help"].includes(process.argv[2] as string) ? 2 : 0;
+    return 0;
   }
-  if (!existsSync(options.path)) {
-    console.error(`Path not found: ${options.path}`);
-    return 1;
+  if (argv[0] === "--version" || argv[0] === "-v") {
+    console.log(TOOL_VERSION);
+    return 0;
   }
-  switch (options.command) {
-    case "scan":
-      runScan(options);
-      return 0;
-    case "render":
-      return runRender(options) ? 0 : 1;
-    case "map":
-      runScan(options);
-      return runRender(options) ? 0 : 1;
-    default:
-      console.log(USAGE);
-      return 2;
+  const options = parseArguments(argv);
+  if (typeof options === "string") {
+    console.error(`${options}\n\n${USAGE}`);
+    return 2;
   }
+  const folder = statSync(options.path, { throwIfNoEntry: false });
+  if (!folder?.isDirectory()) throw new InputError(folder ? `${options.path} is a file. Give the folder of the project.` : `Path not found: ${options.path}`);
+  if (options.command === "render") return runRender(options) ? 0 : 1;
+  runScan(options);
+  return options.command === "scan" || runRender(options) ? 0 : 1;
 }
+
+/** Problems that come from the disk, such as a full one or a folder that cannot be written to. */
+const DISK_PROBLEMS = new Set(["EACCES", "EPERM", "ENOSPC", "EROFS", "ENOTDIR", "ENOENT", "EISDIR", "EEXIST", "EMFILE", "EBUSY"]);
 
 /** Node stops at about 4 GB by default, even on a computer with more. A large project starts again with the memory it needs. */
 function retryWithMemory(needed: number): number | null {
@@ -165,8 +206,9 @@ function retryWithMemory(needed: number): number | null {
 try {
   process.exitCode = main();
 } catch (error) {
-  if (!(error instanceof InputError) && !(error instanceof ProjectTooLarge)) throw error;
+  const isDisk = error instanceof Error && DISK_PROBLEMS.has((error as NodeJS.ErrnoException).code ?? "");
+  if (!(error instanceof InputError) && !(error instanceof ProjectTooLarge) && !isDisk) throw error;
   const retried = error instanceof ProjectTooLarge ? retryWithMemory(error.needed) : null;
-  if (retried === null) console.error(error.message);
+  if (retried === null) console.error((error as Error).message);
   process.exitCode = retried ?? 1;
 }

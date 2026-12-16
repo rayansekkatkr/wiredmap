@@ -49,6 +49,7 @@ function mergePython(analysis: AnalysisResult, python: PythonAnalysis): Analysis
     models: [...analysis.models, ...python.models],
     startupFiles: new Set([...analysis.startupFiles, ...python.startupFiles]),
     backgroundEntries: [...analysis.backgroundEntries, ...python.backgroundEntries],
+    usedTests: new Set([...analysis.usedTests, ...python.usedTests]),
     limits: [...analysis.limits, ...python.limits],
   };
 }
@@ -97,7 +98,7 @@ export function scanProject(rootInput: string): ScanResult {
   const modelFiles = new Set(analysis.models.map((model) => model.file));
   const kinds = new Map(
     allCode.map((path) => {
-      const kind = path.endsWith(".py") ? classifyPython(path) : classifyFile(path, appDir, pagesDir);
+      const kind = path.endsWith(".py") ? classifyPython(path, analysis.usedTests.has(path)) : classifyFile(path, appDir, pagesDir, analysis.usedTests.has(path));
       if (python.scriptFiles.has(path) && kind === "logic" && !analysis.startupFiles.has(path) && ![...python.importGraph.values()].some((targets) => targets.has(path))) return [path, "tooling" as const];
       if (isBackend && kind !== "test" && /(^|\/)(migrations?|seeds?|seeders|alembic)\//.test(path)) return [path, "tooling" as const];
       return [path, kind === "logic" && routeFiles.has(path) ? ("route" as const) : kind];
@@ -175,7 +176,7 @@ export function scanProject(rootInput: string): ScanResult {
     });
   }
 
-  const flows = buildFlows(analysis.routes, edges, adjacency, symbolById, modelById, serviceById, analysis.unknowns);
+  const flows = buildFlows(analysis.routes, edges, adjacency, symbolById, modelById, serviceById, analysis.unknowns, new Map(files.map((file) => [file.path, file.hash])));
   const facts = computeFacts(files, analysis.routes, models, edges, appReached);
 
   const limits = [...analysis.limits, ...BASE_LIMITS];

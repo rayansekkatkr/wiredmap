@@ -1,14 +1,15 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
-import type { LocalPackage } from "./files.js";
+import { readText, type LocalPackage } from "./files.js";
 import { Node, Project, SyntaxKind, ts, type BindingElement, type ClassDeclaration, type ExportDeclaration, type Identifier, type ImportDeclaration, type SourceFile, type Symbol as MorphSymbol } from "ts-morph";
 import type { Edge, EdgeKind, EdgeState, ModelNode, RouteNode, ServiceNode, SymbolNode, UnknownNote, UnknownReason } from "../types.js";
-import { serviceFor, validationFor } from "./packages.js";
-import { buildPagesRoutes, buildRoutes, compareSpecificity, HTTP_METHODS, routeMatcher, samplePath } from "./next.js";
+import { serviceFor, validationFor, packageRoot } from "./packages.js";
+import { Addresses } from "./addresses.js";
+import { type AddressRule, buildPagesRoutes, buildRoutes, classifyFile, compareSpecificity, HTTP_METHODS, middlewareMatcher, routeMatcher, runsFor, samplePath } from "./next.js";
 import { modelFromClass, ormOperation, type OrmFlavour } from "./orm.js";
 import { delegateName, isInside, operationKind } from "./prismaSchema.js";
-import { discoverServerRoutes } from "./server.js";
-import { DATABASE_HANDLE, DATABASE_NAME, isRegistry, REGISTRY_NOTE, SHARED_STATE } from "./shared.js";
+import { discoverServerRoutes, nameRoutes } from "./server.js";
+import { DATABASE_HANDLE, DATABASE_NAME, isRegistry, METRICS_PACKAGE, REGISTRY_NOTE, SHARED_STATE, testsUsedByApp, withoutLogin } from "./shared.js";
 import { MODULE_SYMBOL } from "./trace.js";
 
 const ASSET_SPECIFIER = /\.(css|scss|sass|less|json|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|pdf|txt|md|mdx)(\?.*)?$/i;
@@ -29,6 +30,9 @@ const CONNECTION_FIELD = /^(db|database|databaseUrl|dbUrl|connectionString|conne
 const RESPONSE_MEMBERS = new Set("app append attachment body clearCookie cookie cookies contentType data download end finished flushHeaders format get getHeader getHeaders hasHeader header headers headersSent json jsonp links locals location log ok on once raw redirect removeHeader render req send sendFile sendStatus set setHeader socket status statusCode statusMessage statusText text type url vary write writeHead writable writableEnded".split(" "));
 /** Methods of text, lists and dates, which say nothing about what holds them. */
 const PLAIN_METHODS = new Set("toString toLowerCase toUpperCase trim split slice substring replace replaceAll includes startsWith endsWith indexOf match test map filter find some every forEach reduce join concat push pop shift unshift sort reverse keys values entries has toISOString getTime toFixed padStart charAt flat flatMap at".split(" "));
+/** Calls on one loaded row that write it back, and the calls of a model that give such a row. */
+const DOCUMENT_WRITES = new Set("save remove deleteOne updateOne replaceOne softRemove".split(" "));
+const LOADS_ONE = new Set("findOne findById findOneBy findOneOrFail findOneByOrFail findOneAndUpdate findByIdAndUpdate create".split(" "));
 /** Writing to a log, whatever the logger. */
 const LOG_METHODS = new Set("log info warn error debug trace fatal".split(" "));
 /** Method names that hardly anything but a database has. */
@@ -104,7 +108,23 @@ export interface AnalysisResult {
   startupFiles: Set<string>;
   /** Symbols a framework calls without a request to an address, such as scheduled jobs. */
   backgroundEntries: string[];
+  /** Files in a folder called `test` that the app itself uses. */
+  usedTests: Set<string>;
   limits: string[];
+}
+
+/** `"imports": { "@/": "./" }` in `deno.json`. Packages named there keep their own name. */
+function denoAliases(folder: string): Record<string, string[]> | null {
+  const file = [join(folder, "deno.json"), join(folder, "deno.jsonc")].find((path) => existsSync(path));
+  const imports = file ? ts.parseConfigFileTextToJson(file, readText(file)).config?.imports : undefined;
+  if (!imports || typeof imports !== "object") return null;
+  const found: Record<string, string[]> = {};
+  for (const [name, target] of Object.entries(imports as Record<string, unknown>)) {
+    if (typeof target !== "string" || !target.startsWith(".")) continue;
+    // A name that ends with a slash stands for a whole folder.
+    found[name.endsWith("/") ? `${name}*` : name] = [name.endsWith("/") ? join(folder, target, "*") : join(folder, target)];
+  }
+  return Object.keys(found).length > 0 ? found : null;
 }
 
 /** Aliases kept in `package.json`: `_moduleAliases` of the module-alias package, and Node's own `imports`. */
@@ -112,7 +132,7 @@ function packageAliases(folder: string): Record<string, string[]> | null {
   const file = join(folder, "package.json");
   if (!existsSync(file)) return null;
   try {
-    const manifest = JSON.parse(readFileSync(file, "utf8")) as { _moduleAliases?: Record<string, unknown>; imports?: Record<string, unknown> };
+    const manifest = JSON.parse(readText(file)) as { _moduleAliases?: Record<string, unknown>; imports?: Record<string, unknown> };
     const found: Record<string, string[]> = {};
     const add = (name: string, target: string) => (found[name] = [join(folder, target)]);
     for (const [name, target] of Object.entries(manifest._moduleAliases ?? {})) {
@@ -145,7 +165,8 @@ function readProjectCompilerOptions(root: string, folder = root): ts.CompilerOpt
     types: [],
     skipLibCheck: true,
   };
-  const aliases = packageAliases(folder);
+  const declared = [denoAliases(folder), packageAliases(folder)].filter((item) => item !== null);
+  const aliases = declared.length > 0 ? Object.assign({}, ...declared) as Record<string, string[]> : null;
   const own = (options: ts.CompilerOptions): ts.CompilerOptions => (aliases ? { ...options, baseUrl: options.baseUrl ?? folder, paths: { ...aliases, ...options.paths } } : options);
   const configPath = [join(folder, "tsconfig.json"), join(folder, "jsconfig.json"), join(folder, "tsconfig.base.json")].find((path) => existsSync(path));
   if (!configPath) return own(base);
@@ -236,14 +257,17 @@ function createResolver(root: string, rootOptions: ts.CompilerOptions, scanned: 
     context.generatedClients.length > 0 && !context.dependencies.has(specifier.split("/")[0] as string) && candidatePaths(specifier, fromFile, root, options).some((path) => isInside(path, context.generatedClients));
   const sourceAt = (paths: string[]) =>
     paths.flatMap((path) => [path, ...["ts", "tsx", "mts", "js", "jsx", "mjs", "cjs"].flatMap((extension) => [`${path}.${extension}`, `${path}/index.${extension}`])]).find((path) => scanned.has(path)) ?? null;
-  return (specifier: string, fromFile: string): ImportTarget => {
+  return (written: string, fromFile: string): ImportTarget => {
+    // Deno writes `npm:express@^4/lib/router`.
+    const specifier = written.replace(/^(?:npm|jsr):\/?((?:@[^/]+\/)?[^/@]+)(?:@[^/]+)?/, "$1");
     const key = `${dirname(fromFile)}\0${specifier}`;
     const cached = cache.get(key);
     if (cached) return cached;
     const options = optionsFor(dirname(fromFile));
     let result: ImportTarget;
     const fromFolder = /^[\w@]/.test(specifier) && !matchesPathAlias(specifier, options) ? sourceAt(candidatePaths(specifier, fromFile, root, options)) : null;
-    const internal = specifier.startsWith(".") || specifier.startsWith("/") || matchesPathAlias(specifier, options) || isGenerated(specifier, fromFile, options);
+    // No package can be called `@/lib`, `~/lib`, `#lib` or `$lib`. An alias declared where the scan does not look stays unresolved.
+    const internal = /^([./~#$]|@\/)/.test(specifier) || matchesPathAlias(specifier, options) || isGenerated(specifier, fromFile, options);
     const packageName = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
     if (fromFolder && !context.dependencies.has(packageName)) {
       result = { type: "file", file: fromFolder };
@@ -370,11 +394,11 @@ function methodFromOptions(options: Node | undefined): string | undefined {
 
 /** Keeps only scheme, host and path. Query strings can hold tokens and never leave the scanner. */
 function sanitiseUrlPattern(text: string): string {
-  return text.split(/[?#]/)[0] ?? "";
+  return withoutLogin(text).split(/[?#]/)[0] ?? "";
 }
 
 function externalHost(text: string): string | null {
-  const match = text.match(/^https?:\/\/([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?(\/|$)/i);
+  const match = withoutLogin(text).match(/^https?:\/\/([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?([/?#]|$)/i);
   return match?.[1]?.toLowerCase() ?? null;
 }
 
@@ -1287,7 +1311,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       const symbol = resolveValue(home, target) ?? (target && Node.isPropertyAccessExpression(target) && target.getName() === "name" ? resolveValue(home, target.getExpression()) : null);
       return symbol ? (modelsBySymbol.get(symbol) ?? null) : null;
     };
-    const isHolder = (type: { pkg: string; name: string }) => (type.pkg === "typeorm" && /Repository$/.test(type.name)) || (type.pkg === "mongoose" && type.name === "Model");
+    const isHolder = (type: { pkg: string; name: string }) => (packageRoot(type.pkg) === "typeorm" && /Repository$/.test(type.name)) || (packageRoot(type.pkg) === "mongoose" && type.name === "Model");
     if (Node.isCallExpression(value)) {
       const callee = value.getExpression();
       const name = Node.isPropertyAccessExpression(callee) ? callee.getName() : callee.getText();
@@ -1332,6 +1356,57 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     return null;
   }
 
+  /**
+   * The table behind one loaded or new row: `const course = await Course.findById(id)`, then `course.remove()`.
+   * It is followed through the functions of the project that load it.
+   */
+  function documentOf(info: FileInfo, node: Node | undefined, depth = 0): ModelNode | null {
+    let value = node ? unwrapExpression(node) : undefined;
+    while (value && Node.isAwaitExpression(value)) value = unwrapExpression(value.getExpression());
+    if (!value || depth > 4) return null;
+    if (Node.isNewExpression(value)) {
+      // `new User(...)`, and `new this.userModel(...)` with NestJS.
+      const symbol = resolveValue(info, value.getExpression());
+      return (symbol ? modelsBySymbol.get(symbol) : modelOf(info, value.getExpression()))?.model ?? null;
+    }
+    if (Node.isCallExpression(value)) {
+      const callee = unwrapExpression(value.getExpression());
+      if (Node.isPropertyAccessExpression(callee)) {
+        const held = modelOf(info, callee.getExpression());
+        // A repository of TypeORM gives plain rows, which have no `save` of their own.
+        if (held) return LOADS_ONE.has(callee.getName()) && (held.flavour === "mongoose" || Node.isIdentifier(callee.getExpression())) ? held.model : null;
+        if (callee.getName() === "lean") return null;
+        const before = documentOf(info, callee.getExpression(), depth + 1);
+        if (before) return Node.isCallExpression(unwrapExpression(callee.getExpression())) ? before : null;
+      }
+      const symbol = resolveValue(info, callee);
+      const home = symbol ? infoOf(symbol) : undefined;
+      const made = symbol && home ? (home.values.get(nameOf(symbol)) ?? home.source.getFunction(nameOf(symbol))) : undefined;
+      const fn = made ? unwrapExpression(made) : undefined;
+      if (!home || !fn || !(Node.isArrowFunction(fn) || Node.isFunctionExpression(fn) || Node.isFunctionDeclaration(fn))) return null;
+      const body = fn.getBody();
+      const results = body && Node.isBlock(body) ? body.getDescendantsOfKind(SyntaxKind.ReturnStatement).map((item) => item.getExpression()) : [body];
+      for (const result of results) {
+        const found = documentOf(home, result, depth + 1);
+        if (found) return found;
+      }
+      return null;
+    }
+    if (!Node.isIdentifier(value)) return null;
+    const local = symbolOf(value)?.getDeclarations()?.[0];
+    if (!local || !Node.isVariableDeclaration(local)) return null;
+    const first = documentOf(info, local.getInitializer(), depth + 1);
+    if (first || local.getInitializer()) return first;
+    const name = value.getText();
+    const around = local.getFirstAncestor((item) => isAnyFunction(item));
+    for (const item of around?.getDescendantsOfKind(SyntaxKind.BinaryExpression) ?? []) {
+      if (item.getOperatorToken().getKind() !== SyntaxKind.EqualsToken || item.getLeft().getText() !== name) continue;
+      const found = documentOf(info, item.getRight(), depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+
   // Routes are needed before links can be matched against them.
   const startUnknowns: UnknownNote[] = [];
   for (const { path, source } of infos.values()) {
@@ -1339,7 +1414,10 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     const first = parseDiagnostics?.[0];
     if (first) startUnknowns.push({ file: path, owner: `${path}#${MODULE_SYMBOL}`, line: source.getLineAndColumnAtPos(first.start).line, reason: "unreadable-code", detail: "Part of this file could not be read" });
   }
+  const usedTests = testsUsedByApp(importGraph, (path, isUsed) => classifyFile(path, context.appDir, context.pagesDir, isUsed) === "test");
   const server = discoverServerRoutes({
+    isTest: (path) => classifyFile(path, context.appDir, context.pagesDir, usedTests.has(path)) === "test",
+    importGraph,
     infos,
     classes: classById,
     packageOf,
@@ -1354,17 +1432,47 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     ignore: (node) => claimed.add(node.compilerNode),
     addUnknown: (file, owner, node, reason, detail) => startUnknowns.push({ file, owner, line: node.getStartLineNumber(), reason, detail }),
   });
-  const served = new Set(routes.map((route) => route.url));
-  routes.push(...server.routes.filter((route) => !served.has(route.url)), ...context.otherRoutes);
+  addNextMiddleware();
+  routes.push(...server.routes, ...context.otherRoutes);
+  nameRoutes(routes);
   const routeMatchers = routes.filter((route) => route.kind !== "metadata").map((route) => ({ route, matcher: routeMatcher(route.url) }));
-  // Next.js serves the most specific route, and paths with a file extension are public assets.
-  const matchRoutes = (path: string) => {
+  /** True when the route has code for this method. Every framework here answers HEAD like GET, and OPTIONS on its own. */
+  const answers = (route: RouteNode, method: string | undefined) => {
+    if (method === undefined || method === "OPTIONS") return true;
+    const wanted = method === "HEAD" ? ["GET", "HEAD"] : [method];
+    // A page is read with GET, and its server actions arrive with POST.
+    return route.handlers.some((handler) => (handler.method === undefined ? method !== "PUT" && method !== "PATCH" && method !== "DELETE" : handler.method === "ANY" || wanted.includes(handler.method)));
+  };
+  const sharedFolders = (a: string, b: string) => {
+    const left = a.split("/").slice(0, -1);
+    const right = b.split("/").slice(0, -1);
+    let count = 0;
+    while (count < left.length && left[count] === right[count]) count++;
+    return count;
+  };
+  /**
+   * The route that serves a path, and whether the code settles it. The most specific one wins. Next.js stops there, and
+   * the other frameworks go on to one that answers the method. Paths with a file extension are public assets.
+   */
+  const matchRoutes = (path: string, method: string | undefined, from: string): { route: RouteNode; state: EdgeState; isAnswered: boolean }[] => {
     if (/\.[a-z0-9]{2,5}$/i.test(path)) return [];
     const matches = routeMatchers.filter(({ matcher }) => matcher.test(path)).map(({ route }) => route);
-    return matches.sort((a, b) => Number(a.prefixUnknown ?? false) - Number(b.prefixUnknown ?? false) || compareSpecificity(a.url, b.url)).slice(0, 1);
+    matches.sort((a, b) => Number(a.prefixUnknown ?? false) - Number(b.prefixUnknown ?? false) || compareSpecificity(a.url, b.url) || Number(b.framework.startsWith("next-")) - Number(a.framework.startsWith("next-")));
+    const first = matches[0];
+    if (!first) return [];
+    const best = first.framework.startsWith("next-") ? first : (matches.find((route) => answers(route, method) && !route.prefixUnknown) ?? matches.find((route) => answers(route, method)) ?? first);
+    const isAnswered = answers(best, method);
+    // Two servers of one project can have this address. The one in the caller's own folder is meant.
+    const equal = matches.filter((route) => compareSpecificity(route.url, best.url) === 0 && (route.prefixUnknown ?? false) === (best.prefixUnknown ?? false) && answers(route, method) === isAnswered);
+    const nearest = Math.max(...equal.map((route) => sharedFolders(route.file, from)));
+    const near = equal.filter((route) => sharedFolders(route.file, from) === nearest);
+    const found = best.framework.startsWith("next-") && near.includes(best) ? [best] : near;
+    // In a folder of examples, code beside one server does not call the server of another example.
+    const chosen = found[0] ?? best;
+    const hasOwnServer = routes.some((route) => route.framework === chosen.framework && route.app !== chosen.app && sharedFolders(`${route.app}/x`, from) > sharedFolders(`${chosen.app}/x`, from));
+    // An address whose start is missing cannot prove that a request reaches it.
+    return found.map((route) => ({ route, isAnswered, state: isAnswered && found.length === 1 && !route.prefixUnknown && !hasOwnServer ? "proven" : "unknown" }));
   };
-  /** An address whose start is missing cannot prove that a request reaches it. */
-  const stateFor = (route: RouteNode): EdgeState => (route.prefixUnknown ? "unknown" : "proven");
   const matchRoutePattern = (pattern: string) => {
     // A template such as `${BASE}/api/health` only constrains its static pieces.
     // With no named path segment (`${BASE}${path}`), it could be anything: claim nothing.
@@ -1375,6 +1483,50 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       return concrete.test(samplePath(route.url));
     }).map(({ route }) => route);
   };
+
+  /** `middleware.ts`, or `proxy.ts` since Next.js 16, runs before the pages and routes its `matcher` names. */
+  function addNextMiddleware() {
+    const nextRoutes = routes.filter((route) => route.framework.startsWith("next-"));
+    const start = (context.appDir ?? context.pagesDir ?? "").startsWith("src/") ? "src/" : "";
+    const path = ["proxy", "middleware"].flatMap((name) => ["ts", "js"].map((extension) => `${start}${name}.${extension}`)).find((file) => infos.has(file));
+    const info = path ? infos.get(path) : undefined;
+    if (nextRoutes.length === 0 || !path || !info) return;
+    const exported = exportsOf(path);
+    const name = ["proxy", "middleware", "default"].find((item) => exported.includes(item)) ?? MODULE_SYMBOL;
+    const entry = `${path}#${name}`;
+    const config = unwrapped(info.values.get("config"));
+    const property = config && Node.isObjectLiteralExpression(config) ? config.getProperty("matcher") : undefined;
+    const given = property && Node.isPropertyAssignment(property) ? unwrapped(property.getInitializer()) : undefined;
+    const isRead = !exported.includes("config") || (config !== undefined && Node.isObjectLiteralExpression(config) && (property === undefined || given !== undefined));
+    // Null when it runs for every address.
+    let rules: AddressRule[] | null = null;
+    let isSettled = isRead;
+    if (given) {
+      rules = [];
+      for (const item of Node.isArrayLiteralExpression(given) ? given.getElements() : [given]) {
+        const value = unwrapped(item);
+        const condition = value && Node.isObjectLiteralExpression(value) ? value : undefined;
+        const field = condition?.getProperty("source");
+        const source = constString(info, condition ? (field && Node.isPropertyAssignment(field) ? field.getInitializer() : undefined) : value);
+        const matcher = source === null ? null : middlewareMatcher(source);
+        if (source === null || !matcher) isSettled = false;
+        // `has` and `missing` look at headers and cookies, which the address does not tell.
+        else rules.push({ matcher, isSure: condition?.getProperty("has") === undefined && condition?.getProperty("missing") === undefined });
+      }
+    }
+    if (!isSettled) {
+      rules = null;
+      startUnknowns.push({ file: path, owner: entry, line: property?.getStartLineNumber() ?? 1, reason: "dynamic-url", detail: "The addresses this file runs for are computed, so it is shown on all of them" });
+    }
+    const addresses = new Addresses();
+    const urls = [...new Set(nextRoutes.map((route) => route.url))];
+    for (const route of nextRoutes) {
+      const runs = rules ? runsFor(addresses, rules, route.url, urls) : "always";
+      if (runs === "never") continue;
+      const sometimes = !isSettled || runs === "sometimes";
+      for (const handler of route.handlers) handler.around = [{ entry, role: "middleware", ...(sometimes ? { sometimes } : {}) }, ...handler.around];
+    }
+  }
 
   // ---------- Values kept on the app or the request ----------
 
@@ -1538,6 +1690,8 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
   function usePackage(pkg: string, from: string, node: Node | Place, file: string, name?: string, shown = name) {
     if (isRegistry(pkg)) addUnknown(file, from, node, "shared-state", REGISTRY_NOTE(pkg));
     if (/^aws-sdk(\/|$)/.test(pkg) && /DynamoDB/.test(infos.get(file)?.source.getFullText() ?? "")) addUnknown(file, from, node, "dynamic-model-access", "Possibly a database call: this file names DynamoDB");
+    // A health check of NestJS that asks the database itself.
+    if (pkg === "@nestjs/terminus" && /^(TypeOrm|Mongoose|Sequelize|MikroOrm|Prisma)/.test(name ?? "")) addUnknown(file, from, node, "dynamic-model-access", `${name} asks the database whether it answers`);
     const detail = shown === COMMONJS || shown === "default" ? ("line" in node ? node.name : node.getText().match(/^\w+/)?.[0]) : shown;
     const service = serviceFor(pkg, name === COMMONJS ? "default" : name);
     if (service) {
@@ -1609,7 +1763,12 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     return home?.symbols.has(`${name}.arguments`) ? [...targets.ids, `${symbol}.arguments`] : targets.ids;
   }
 
+  /** Symbols made for local values that a route inside the same function uses. */
+  const aroundRegions = new Map<ts.Node, string>();
+
   function walkOwner(info: FileInfo, ownerName: string, roots: Node[]) {
+    /** Code that will be read later, as a symbol of its own. */
+    const kept: Node[] = [];
     const owner = `${info.path}#${ownerName}`;
     const file = info.path;
     const visit = (node: Node) => {
@@ -1835,6 +1994,77 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
         if (usage && precise) for (const target of precise) if (target !== owner) addEdge(owner, target, usage, "proven", id, file);
         if (usage && !precise) addEdge(owner, `${file}#${top}`, usage, "proven", id, file);
       }
+      if (!top) linkAround(id);
+    }
+
+    /**
+     * `store` in `function build(config) { const store = make(config); router.get("/", () => store.list()); }`.
+     * The route is a piece of code of its own, and what the function around it prepares counts for it too.
+     */
+    function linkAround(id: Identifier) {
+      const parent = id.getParent();
+      if (!parent || (Node.isPropertyAccessExpression(parent) && parent.getNameNode() === id) || Node.isPropertyAssignment(parent) && parent.getNameNode() === id) return;
+      const symbol = Node.isShorthandPropertyAssignment(parent) ? parent.getValueSymbol() : symbolOf(id);
+      const declaration = symbol?.getDeclarations()?.[0];
+      if (!declaration || declaration.getSourceFile() !== info.source) return;
+      if (roots.some((root) => root.getPos() <= declaration.getPos() && declaration.getEnd() <= root.getEnd())) return;
+      const held = Node.isBindingElement(declaration) ? declaration.getFirstAncestor((node) => Node.isVariableDeclaration(node) || Node.isParameterDeclaration(node)) : declaration;
+      const usage = classifyUsage(id);
+      if (!held || !usage) return;
+
+      let nodes: Node[] = [];
+      if (Node.isParameterDeclaration(held)) {
+        const fn = held.getParent();
+        const call = fn?.getParent();
+        const callee = call && Node.isCallExpression(call) ? call.getExpression() : undefined;
+        // `handlers.forEach((item) => app.get(item.path, item.run))`: each item comes from the list.
+        if (callee && Node.isPropertyAccessExpression(callee) && ["forEach", "map", "reduce", "filter", "flatMap", "then"].includes(callee.getName())) nodes = [callee.getExpression()];
+        else {
+          noteGiven(id, held);
+          return;
+        }
+      } else if (Node.isVariableDeclaration(held)) {
+        // `const app = await NestFactory.create(AppModule)`: using the app is not using everything its modules hold.
+        if (isServerApp(held.getInitializer())) return;
+        const loop = held.getParent()?.getParent();
+        const first = held.getInitializer() ?? (loop && (Node.isForOfStatement(loop) || Node.isForInStatement(loop)) ? loop.getExpression() : undefined);
+        const body = held.getFirstAncestor((node) => isAnyFunction(node));
+        const later = held.getVariableStatement()?.getDeclarationKind() === "const" ? [] : (body?.getDescendantsOfKind(SyntaxKind.BinaryExpression) ?? []).filter((item) => item.getOperatorToken().getKind() === SyntaxKind.EqualsToken && item.getLeft().getText() === id.getText()).map((item) => item.getRight());
+        nodes = [...(first ? [first] : []), ...later];
+      } else if (Node.isFunctionDeclaration(held) || Node.isClassDeclaration(held)) nodes = [held];
+      if (nodes.length === 0) return;
+      let region = aroundRegions.get(held.compilerNode);
+      if (!region) {
+        region = `${id.getText()} (line ${held.getStartLineNumber()})`;
+        aroundRegions.set(held.compilerNode, region);
+        addSymbol(info, region, held.getStartLineNumber(), false);
+        // The code stays part of the function around it, which runs it as well.
+        regions.push({ info, name: region, nodes });
+        kept.push(...nodes);
+      }
+      if (region !== ownerName) addEdge(owner, `${file}#${region}`, usage, "proven", id, file, id.getText());
+    }
+
+    function isServerApp(value: Node | undefined): boolean {
+      let made = value ? unwrapExpression(value) : undefined;
+      if (made && Node.isAwaitExpression(made)) made = unwrapExpression(made.getExpression());
+      const callee = made && Node.isCallExpression(made) ? unwrapExpression(made.getExpression()) : undefined;
+      const maker = callee && Node.isPropertyAccessExpression(callee) ? callee.getExpression() : callee;
+      return maker !== undefined && /^(@nestjs\/core|express|fastify)$/.test(packageOf(info, maker)?.pkg ?? "");
+    }
+
+    /** A handler that the function around receives, as in `(users) => router.get("/", users.list)`, or calls directly. */
+    function noteGiven(id: Identifier, parameter: import("ts-morph").ParameterDeclaration) {
+      if (isExpressApp(info, id) || isRequest(id)) return;
+      const type = heldType(info, parameter.getTypeNode());
+      if (type?.kind === "class" || type?.kind === "package") return;
+      let chain: Node = id;
+      while (Node.isPropertyAccessExpression(chain.getParent()) && (chain.getParent() as import("ts-morph").PropertyAccessExpression).getExpression() === chain) chain = chain.getParentOrThrow();
+      const place = chain.getParent();
+      const isCalled = chain === id && place !== undefined && Node.isCallExpression(place) && place.getExpression() === chain;
+      // `wrap(users.list)`, with a function of the project around it.
+      const isWrapped = place !== undefined && Node.isCallExpression(place) && place.getExpression() !== chain && roots.includes(place) && packageOf(info, place.getExpression()) === null;
+      if (isCalled || isWrapped || roots.includes(chain)) addUnknown(file, owner, id, "injected-dependency", `What ${id.getText()} is depends on the caller, so ${chain.getText().slice(0, 60).replace(/\s+/g, " ")} was not followed`);
     }
 
     /**
@@ -1912,6 +2142,14 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     function handleMember(access: import("ts-morph").PropertyAccessExpression, object: Node, name: string) {
       const parent = access.getParent();
       const isCall = parent !== undefined && Node.isCallExpression(parent) && parent.getExpression() === access;
+      if (isCall && isRegistry(METRICS_PACKAGE, name)) {
+        // `register.metrics()`, with the register imported here or kept in another file.
+        let start: Node = object;
+        while (Node.isPropertyAccessExpression(start)) start = start.getExpression();
+        const symbol = resolveValue(info, start);
+        const isMetrics = [info, symbol ? infoOf(symbol) : undefined].some((home) => [...(home?.bindings.values() ?? [])].some((binding) => binding.target.type === "package" && binding.target.pkg === METRICS_PACKAGE));
+        if (isMetrics) addUnknown(file, owner, access, "shared-state", REGISTRY_NOTE(METRICS_PACKAGE));
+      }
       if (isCall && modelsBySymbol.size > 0) {
         const held = modelOf(info, object);
         if (held) {
@@ -1924,12 +2162,9 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
           if (kind === "read" || kind === "write" || kind === "inert") return;
           const holder = instanceClass(info, object);
           if (!holder || !memberTargets(holder, name)) addUnknown(file, owner, access, "dynamic-model-access", `${held.model.name}.${name}`);
-        } else if (name === "save" && Node.isIdentifier(object)) {
-          const local = symbolOf(object)?.getDeclarations()?.[0];
-          const made = local && Node.isVariableDeclaration(local) ? unwrapped(local.getInitializer()) : undefined;
-          const symbol = made && Node.isNewExpression(made) ? resolveValue(info, made.getExpression()) : null;
-          const model = symbol ? modelsBySymbol.get(symbol) : undefined;
-          if (model) addEdge(owner, model.model.id, "writes-model", "proven", access.getNameNode(), file, name);
+        } else if (DOCUMENT_WRITES.has(name)) {
+          const model = documentOf(info, object);
+          if (model) addEdge(owner, model.id, "writes-model", "proven", access.getNameNode(), file, name);
         }
       }
       const self = selfOf(object);
@@ -2004,6 +2239,12 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       const home = enclosingClass(self, info);
       if (!home) {
         missing();
+        return;
+      }
+      const made = access.getParent();
+      if (made && Node.isNewExpression(made) && made.getExpression() === access) {
+        const type = lineage(home.id).map((item) => classProperty(item, name)).find((item) => item !== null)?.type;
+        if (type?.kind === "package") usePackage(type.pkg, owner, access.getNameNode(), file, type.name, name);
         return;
       }
       const isParent = Node.isSuperExpression(self);
@@ -2131,8 +2372,10 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
         return;
       }
       if (pattern.literal && pattern.text.startsWith("/")) {
-        const matches = matchRoutes(sanitiseUrlPattern(pattern.text));
-        for (const route of matches) addEdge(owner, route.id, kind, stateFor(route), call, file, sanitiseUrlPattern(pattern.text), method);
+        const matches = matchRoutes(sanitiseUrlPattern(pattern.text), method, file);
+        for (const { route, state } of matches) addEdge(owner, route.id, kind, state, call, file, sanitiseUrlPattern(pattern.text), method);
+        const refused = matches.find((match) => !match.isAnswered)?.route;
+        if (refused) addUnknown(file, owner, call, "dynamic-url", `${method} ${sanitiseUrlPattern(pattern.text)} matches a route that only answers ${refused.methods.join(", ") || "GET"}`);
         if (matches.length === 0) addUnknown(file, owner, call, "dynamic-url", `No route matches ${sanitiseUrlPattern(pattern.text)}`);
         return;
       }
@@ -2150,7 +2393,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       if (pattern.literal) {
         if (!pattern.text.startsWith("/")) return;
         const clean = sanitiseUrlPattern(pattern.text);
-        for (const route of matchRoutes(clean)) addEdge(owner, route.id, "links-to-route", stateFor(route), node, file, clean, "GET");
+        for (const { route, state } of matchRoutes(clean, "GET", file)) addEdge(owner, route.id, "links-to-route", state, node, file, clean, "GET");
         return;
       }
       const candidates = matchRoutePattern(pattern.text);
@@ -2191,15 +2434,16 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
         const name = Node.isPropertyAccessExpression(callee) ? callee.getName() : callee.getText();
         if (["fetch", "redirect", "permanentRedirect", "push", "replace", "prefetch", "require", "get", "post", "put", "patch", "delete"].includes(name)) return;
       }
-      for (const route of matchRoutes(sanitiseUrlPattern(text))) {
+      for (const { route } of matchRoutes(sanitiseUrlPattern(text), undefined, file)) {
         if (route.file === file) continue;
         const kind: EdgeKind = route.kind === "api" ? "fetches-route" : "links-to-route";
         addEdge(owner, route.id, kind, "unknown", literal, file, sanitiseUrlPattern(text));
       }
     }
 
-    project.forgetNodesCreatedInBlock(() => {
+    project.forgetNodesCreatedInBlock((remember) => {
       for (const root of roots) visitNode(root);
+      remember(...kept);
     });
   }
 
@@ -2390,6 +2634,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     models: [...new Map([...modelsBySymbol.values()].map(({ model }) => [model.id, model])).values()],
     startupFiles: server.startupFiles,
     backgroundEntries: server.backgroundEntries,
+    usedTests,
     limits: server.limits,
   };
 }

@@ -6,7 +6,7 @@ import { MODULE_SYMBOL } from "./trace.js";
 import { pythonServiceFor } from "./packages.js";
 import { annotation, childOf, children, descendants, dotted, parsePython, readArguments, readAssignment, readImport, readParameters, stringValue, unwrap, type Arguments, type Parameter } from "./pythonTree.js";
 import { groupRoutes, joinPath } from "./server.js";
-import { DATABASE_HANDLE, DATABASE_NAME, isRegistry, REGISTRY_NOTE, SHARED_STATE } from "./shared.js";
+import { DATABASE_HANDLE, DATABASE_NAME, isRegistry, REGISTRY_NOTE, SHARED_STATE, testsUsedByApp, withoutLogin } from "./shared.js";
 
 /** Standard library modules, so that a project file with the same name is not mistaken for them. */
 const STANDARD = new Set("abc argparse array ast asyncio base64 binascii bisect builtins calendar collections concurrent contextlib contextvars copy csv ctypes dataclasses datetime decimal difflib email enum errno fnmatch functools gc getpass glob gzip hashlib heapq hmac html http importlib inspect io ipaddress itertools json keyword logging math mimetypes multiprocessing numbers operator os pathlib pickle pkgutil platform pprint queue random re secrets select shlex shutil signal smtplib socket sqlite3 ssl stat statistics string struct subprocess sys tempfile textwrap threading time timeit tomllib traceback types typing unicodedata unittest urllib uuid warnings weakref xml zipfile zlib zoneinfo __future__".split(" "));
@@ -72,7 +72,8 @@ interface Scope {
   locals: Map<string, Local>;
   parent?: Scope;
 }
-type Local = { kind: "value"; value?: SyntaxNode; type?: SyntaxNode; item?: boolean; scope: Scope } | { kind: "parameter"; parameter: Parameter; fn?: FunctionNode; scope: Scope } | { kind: "import"; binding: Binding } | { kind: "opaque" };
+/** `more` holds what the name is set to after its first value. */
+type Local = { kind: "value"; value?: SyntaxNode; more?: SyntaxNode[]; type?: SyntaxNode; item?: boolean; scope: Scope } | { kind: "definition"; node: SyntaxNode; scope: Scope } | { kind: "parameter"; parameter: Parameter; fn?: FunctionNode; scope: Scope } | { kind: "import"; binding: Binding } | { kind: "opaque" };
 
 type Found = { kind: "symbol"; id: string; rest: string[] } | { kind: "package"; pkg: string; name: string | null; rest: string[] } | { kind: "module"; file: string } | { kind: "local"; name: string; local: Local; rest: string[] } | { kind: "self"; owner: ClassNode; rest: string[] } | { kind: "unresolved"; module: string };
 
@@ -90,6 +91,8 @@ export interface PythonAnalysis {
   exportsByFile: Map<string, string[]>;
   startupFiles: Set<string>;
   backgroundEntries: string[];
+  /** Files in a folder called `test` that the app itself uses. */
+  usedTests: Set<string>;
   /** `__init__.py` files, which count as reached when something in their package is. */
   packageFiles: Set<string>;
   /** Files meant to be run by hand, with `if __name__ == "__main__"`. */
@@ -311,6 +314,8 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
     }
   }
 
+  const usedTests = testsUsedByApp(importGraph, (path, isUsed) => classifyPython(path, isUsed) === "test");
+
   // ---------- Names ----------
 
   /** Follows re-exports to the symbol, module or package a name in a file stands for. */
@@ -423,7 +428,9 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
       const value = unwrap(target);
       if (value.name === "VariableName") {
         const name = word(fn.file, value);
-        if (!scope.locals.has(name)) scope.locals.set(name, local);
+        const known = scope.locals.get(name);
+        if (!known) scope.locals.set(name, local);
+        else if (known.kind === "value" && local.kind === "value" && local.value) (known.more ??= []).push(local.value);
       } else if (value.name === "TupleExpression" || value.name === "ArrayExpression") {
         for (const part of children(value)) if (part.name === "VariableName") set(part, { kind: "opaque" });
       }
@@ -456,7 +463,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
         });
       } else if (node.name === "FunctionDefinition" || node.name === "ClassDefinition") {
         const name = childOf(node, "VariableName");
-        if (name) set(name, { kind: "opaque" });
+        if (name) set(name, { kind: "definition", node, scope });
         return; // Its own names are its own.
       } else if (node.name === "LambdaExpression") {
         return;
@@ -524,7 +531,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
     const names = new Set<string>();
     for (const file of files.values()) {
       // Migrations and tests redeclare tables for their own use.
-      if (classifyPython(file.path) !== "logic") continue;
+      if (classifyPython(file.path, usedTests.has(file.path)) !== "logic") continue;
       for (const item of file.classes.values()) {
         const literal = (name: string) => {
           const value = item.fields.get(name)?.value;
@@ -1131,7 +1138,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
     const router: RouterInfo = { key, isApp: /^(FastAPI|Starlette)$/.test(made), prefix: prefix ? constString(scope, prefix) : "", around: [], events: [] };
     routers.set(key, router);
     const shared = args.named.get("dependencies");
-    if (shared) router.around.push({ entry: addRegion(scope, `${key.slice(key.search(/[#@]/) + 1).replace(/^\d.*/, "router")} dependencies`, [shared]), role: "middleware" });
+    if (shared) router.around.push({ entry: addRegion(scope, `${key.slice(key.search(/[#@]/) + 1).replace(/^\d.*/, "router")} dependencies`, [shared]), role: "dependency" });
     if (router.isApp) startupFiles.add(scope.file.path);
     return key;
   }
@@ -1195,12 +1202,13 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
 
   let unnamed = 0;
   let unplaced = 0;
+  let unread = 0;
   /** Decorators that hand a function to a router. The function does not call the router back. */
   const registrations = new Set<string>();
   function discoverRoutes(everyFunctionFound: ReturnType<typeof everyFunction>, everyCallFound: ReturnType<typeof everyCall>) {
     // A test builds small apps of its own, and mounts the real routers elsewhere.
-    const functions = everyFunctionFound.filter(({ fn }) => classifyPython(fn.file.path) !== "test");
-    const calls = everyCallFound.filter(({ scope }) => classifyPython(scope.file.path) !== "test");
+    const functions = everyFunctionFound.filter(({ fn }) => classifyPython(fn.file.path, usedTests.has(fn.file.path)) !== "test");
+    const calls = everyCallFound.filter(({ scope }) => classifyPython(scope.file.path, usedTests.has(scope.file.path)) !== "test");
     const usesFastApi = [...files.values()].some((file) => [...file.imports.values()].some((binding) => binding.type === "package" && /^fastapi(\.|$)/.test(binding.pkg)));
     if (!usesFastApi) return;
 
@@ -1288,19 +1296,25 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
       } else if (name === "add_api_route") {
         const endpoint = args.positional[1] ?? args.named.get("endpoint");
         const hit = endpoint ? resolveNames(scope, dotted(endpoint, scope.file.text).names) : null;
-        if (hit?.kind === "symbol" && endpoint) {
-          claimed.add(keyOf(scope.file, endpoint));
-          register(scope, router, methodsIn(scope, args.named.get("methods")), args.positional[0] ?? args.named.get("path"), hit.id);
-        }
+        if (!endpoint) continue;
+        const methods = methodsIn(scope, args.named.get("methods"));
+        const address = args.positional[0] ?? args.named.get("path");
+        // `users.list`, where `users` is an object: the route is the line that names it.
+        const isPlain = hit?.kind === "symbol" && (hit.rest.length === 0 || classOf(hit.id) !== undefined);
+        const entry = isPlain ? hit.id : addRegion(scope, `${methods[0] ?? "GET"} ${constString(scope, address) ?? "route"}`, [endpoint]);
+        if (isPlain) claimed.add(keyOf(scope.file, endpoint));
+        else givenHandlers.add(keyOf(scope.file, endpoint));
+        register(scope, router, methods, address, entry);
       } else {
         const childNode = name === "mount" ? (args.positional[1] ?? args.named.get("app")) : (args.positional[0] ?? args.named.get("router"));
         const prefix = name === "mount" ? (args.positional[0] ?? args.named.get("path")) : args.named.get("prefix");
         const shared = args.named.get("dependencies");
+        if (name === "include_router" && childNode && eachOf(scope, [childNode]).every((item) => !item[0] || !routerKey(item[0].scope, item[0].node))) unread++;
         for (const item of childNode ? eachOf(scope, [childNode, ...(prefix ? [prefix] : [])]) : []) {
           const child = item[0] ? routerKey(item[0].scope, item[0].node) : null;
           if (!child || child === key) continue;
           if (childNode) claimed.add(keyOf(scope.file, childNode));
-          router.events.push({ type: "mount", prefix: prefix ? (item[1] ? constString(item[1].scope, item[1].node) : null) : "", child, around: shared ? [{ entry: addRegion(scope, "router dependencies", [shared]), role: "middleware" }] : [] });
+          router.events.push({ type: "mount", prefix: prefix ? (item[1] ? constString(item[1].scope, item[1].node) : null) : "", child, around: shared ? [{ entry: addRegion(scope, "router dependencies", [shared]), role: "dependency" }] : [] });
         }
       }
     }
@@ -1374,7 +1388,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   function buildRoutes(): RouteNode[] {
     const served: Parameters<typeof groupRoutes>[0] = [];
     const mounted = new Set([...routers.values()].flatMap((router) => router.events.flatMap((event) => (event.type === "mount" ? [event.child] : []))));
-    const visit = (router: RouterInfo, start: string, around: AroundRef[], trail: Set<string>, above: string | null) => {
+    const visit = (router: RouterInfo, start: string, around: AroundRef[], trail: Set<string>, above: string | null, app: { key: string; file: string }) => {
       if (trail.has(router.key)) return;
       const prefix = joinPath(start, router.prefix ?? "");
       // Addresses cut off at different places are different addresses, even when what is left reads the same.
@@ -1382,14 +1396,14 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
       const all = [...around, ...router.around];
       for (const event of router.events) {
         if (event.type === "route") {
-          for (const method of event.methods) served.push({ method, url: joinPath(prefix, event.path), entry: event.entry, file: event.file, around: all, origin });
+          for (const method of event.methods) served.push({ method, url: joinPath(prefix, event.path), entry: event.entry, file: event.file, around: all, origin, app });
         } else {
           const child = routers.get(event.child);
-          if (child) visit(child, joinPath(prefix, event.prefix ?? ""), [...all, ...event.around], new Set(trail).add(router.key), origin ?? (event.prefix === null ? child.key : null));
+          if (child) visit(child, joinPath(prefix, event.prefix ?? ""), [...all, ...event.around], new Set(trail).add(router.key), origin ?? (event.prefix === null ? child.key : null), app);
         }
       }
     };
-    for (const router of routers.values()) if (!mounted.has(router.key)) visit(router, "", [], new Set(), router.isApp ? null : router.key);
+    for (const router of routers.values()) if (!mounted.has(router.key)) visit(router, "", [], new Set(), router.isApp ? null : router.key, { key: router.key, file: router.key.replace(/[#@].*$/, "") });
     for (const router of routers.values()) if (router.isApp) for (const event of router.events) if (event.type === "route") startupFiles.add(event.file);
     return groupRoutes(served, "fastapi", limits);
   }
@@ -1414,7 +1428,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   function usePackage(file: PythonFile, owner: string, node: SyntaxNode, pkg: string, name: string | null, shown: string | null = name) {
     // `session.get(User, id)` is already a link to the table. Opening the session is what links to the library.
     if (tables.size > 0 && shown !== name && isSession({ kind: "package", pkg, name: name ?? "" })) return;
-    if (isRegistry(pkg)) addUnknown(file, owner, node, "shared-state", REGISTRY_NOTE(pkg));
+    if (isRegistry(pkg, name)) addUnknown(file, owner, node, "shared-state", REGISTRY_NOTE(pkg));
     const service = pythonServiceFor(pkg, name ?? undefined);
     if (AWS_PACKAGE.test(pkg) && /dynamodb/i.test(file.text)) addUnknown(file, owner, node, "dynamic-model-access", "Possibly a database call: this file names DynamoDB");
     if (service) {
@@ -1424,9 +1438,16 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   }
 
   /** The method a name on a class leads to, here or in a parent class. */
+  /** Symbols made for local values that code further inside uses, by place. */
+  const around = new Map<string, string>();
+  /** What `add_api_route` is given, by place. */
+  const givenHandlers = new Set<string>();
+  /** The app and the request come from the framework. */
+  const isRequestLike = (parameter: Parameter) => /^(app|request|req|websocket|ws|response|call_next)$/.test(parameter.name);
   const methodOf = (classId: string, name: string) => lineage(classId).map((item) => item.methods.get(name)).find((method) => method !== undefined);
 
-  function walk(scope: Scope, owner: string, roots: SyntaxNode[]) {
+  /** `start` is the scope of the code that `owner` stands for. What is declared above it belongs to the function around. */
+  function walk(scope: Scope, owner: string, roots: SyntaxNode[], start: Scope = scope) {
     const { file } = scope;
 
     const visit = (node: SyntaxNode, isRoot = false) => {
@@ -1443,13 +1464,13 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
           const inner = { file, node, parameters: readParameters(childOf(node, "ParamList"), file.text), body: childOf(node, "Body") as SyntaxNode };
           if (!inner.body) return;
           readSignature(scopeOf(inner, scope), owner, inner.parameters, false);
-          walk(scopeOf(inner, scope), owner, [inner.body]);
+          walk(scopeOf(inner, scope), owner, [inner.body], start);
           return;
         }
         case "LambdaExpression": {
           const parameters = readParameters(childOf(node, "ParamList"), file.text);
           const body = node.lastChild as SyntaxNode;
-          walk(scopeOf({ file, node, parameters, body }, scope), owner, [body]);
+          walk(scopeOf({ file, node, parameters, body }, scope), owner, [body], start);
           return;
         }
         case "ClassDefinition": {
@@ -1574,6 +1595,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
       }
       // A local variable, a parameter or `self`.
       const type: Type | null = hit.kind === "self" ? { kind: "instance", id: hit.owner.id } : typeOfLocal(hit.local, 0);
+      if (hit.kind === "local" && (type?.kind !== "instance" || hit.rest.length === 0)) linkAround(hit.name, hit.local, hit.rest, node, usage);
       if (hit.rest.length === 0) return;
       if (type?.kind === "instance") followFurther(type.id, hit.rest, at, usage);
       if (hit.kind === "self" && usage === "calls" && hit.rest.length === 1) {
@@ -1582,6 +1604,35 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
       }
       if (type?.kind === "instance") return;
       if (type?.kind === "package" && usage === "calls") usePackage(file, owner, at, type.pkg, type.name, hit.rest.at(-1));
+    }
+
+    /** `store` in `def build(): store = make(); @router.get("/") def all(): return store.all()`. What it is set to counts for the route too. */
+    function linkAround(name: string, local: Local, rest: string[], node: SyntaxNode, usage: EdgeKind) {
+      const isCalled = usage === "calls" || leadsToCall(node);
+      if (local.kind === "opaque" || local.kind === "import") return;
+      for (let current: Scope | undefined = scope; current; current = current.parent) {
+        if (current === local.scope) return;
+        if (current === start) break;
+      }
+      if (local.kind === "parameter") {
+        // `router.add_api_route("/x", config.handler)`: the route is whatever is given.
+        const isHandler = givenHandlers.has(keyOf(file, node));
+        if (local.parameter.type && /^["']?(str|int|float|bool|bytes|dict|list|set|tuple|Dict|List|Set|Tuple)\b/.test(word(file, local.parameter.type))) return;
+        if ((isCalled || isHandler) && !PYTHON_PLAIN.has(rest.at(-1) ?? name) && !typeOfLocal(local, 0) && !isRequestLike(local.parameter)) addUnknown(file, owner, node, "injected-dependency", `What ${name} is depends on the caller, so ${rest.at(-1) ?? name} was not followed`);
+        return;
+      }
+      const nodes = local.kind === "definition" ? [local.node] : [...(local.value ? [local.value] : []), ...(local.more ?? [])];
+      const first = nodes[0];
+      if (!first) return;
+      const place = keyOf(local.scope.file, first);
+      let region = around.get(place);
+      if (!region) {
+        region = addSymbol(local.scope.file, `${name} (line ${lineOf(local.scope.file, first)})`, lineOf(local.scope.file, first));
+        around.set(place, region);
+        // The code stays part of the function around it, which runs it as well.
+        regions.push({ scope: local.scope, owner: region, nodes });
+      }
+      if (region !== owner) addEdge(owner, region, usage, "proven", file, node, name);
     }
 
     /** True for `x` in `x.find()`, `x["books"].find()` and `x()`. */
@@ -1731,7 +1782,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
       if (client && "pkg" in client && HTTP_CLIENTS.test(client.pkg) && /^(get|post|put|patch|delete|head|options|request|stream|urlopen|ws_connect)$/.test(verb)) {
         const url = /^(request|stream)$/.test(verb) ? (args.positional[1] ?? args.named.get("url")) : (args.positional[0] ?? args.named.get("url"));
         const text = url ? (constString(scope, url) ?? startOfFormat(url)) : null;
-        const host = text?.match(/^https?:\/\/([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?(\/|\?|$)/i)?.[1];
+        const host = (text ? withoutLogin(text) : undefined)?.match(/^https?:\/\/([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?([/?#]|$)/i)?.[1];
         if (host) addEdge(owner, `external:${host.toLowerCase()}`, "fetches-external", "proven", file, call);
         else addUnknown(file, owner, call, "dynamic-url", text ? text.split(/[?#]/)[0] : undefined);
       }
@@ -1905,7 +1956,8 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   }
   for (const { scope, owner, nodes, parameters } of regions) {
     if (parameters) readSignature(scope, owner, parameters, true);
-    walk(scope, owner, nodes);
+    // Without parameters, the region is a few lines of a function, whose own names are then around it.
+    walk(parameters ? scope : { file: scope.file, locals: new Map(), parent: scope }, owner, nodes);
   }
 
   // It only matters where no database was found.
@@ -1939,6 +1991,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   }
 
   if (unnamed > 0) limits.push(`${unnamed} Python route(s) with an address computed at runtime are not shown.`);
+  if (unread > 0) limits.push(`${unread} router(s) given to include_router could not be read, for example because a library builds them. Their routes are not shown.`);
   if (unplaced > 0) limits.push(`${unplaced} Python function(s) look like routes but are not shown: what they are registered on could not be read.`);
   if (defaultsUsed.size > 0) limits.push(`Addresses that use ${[...defaultsUsed].sort().join(", ")} show the default value in the code. An environment variable can change it.`);
   const partial = routes.filter((route) => route.prefixUnknown).length;
@@ -1956,22 +2009,25 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
     exportsByFile: new Map([...files.values()].map((file) => [file.path, [...file.symbols.values()].filter((symbol) => symbol.exported && symbol.name !== MODULE_SYMBOL).map((symbol) => symbol.name)])),
     startupFiles,
     backgroundEntries,
+    usedTests,
     scriptFiles: new Set([...files.values()].filter((file) => children(file.top).some((node) => node.name === "IfStatement" && /^if\s*\(?\s*__name__\s*==/.test(word(file, node)))).map((file) => file.path)),
     packageFiles: new Set(paths.filter((path) => path.endsWith("__init__.py"))),
     limits,
   };
 }
 
+/** Methods of text, lists, dictionaries and logs. Calling one leads nowhere else. */
+const PYTHON_PLAIN = new Set("get items keys values append extend pop update copy format join split strip lower upper startswith endswith replace encode decode isoformat strftime add remove discard sort index count debug info warning error exception log critical model_dump dict json".split(" "));
 /** A query written out as text. */
 const SQL_TEXT = /^\s*(select\s[\s\S]+\sfrom\s|insert\s+into\s|update\s+[\w"`.]+\s+set\s|delete\s+from\s|create\s+table\s)/i;
 /** More names Python projects give a database, or the functions that write to it. */
 const PYTHON_HANDLE = /^((async_)?session|crud|crud_\w+|\w+_crud|cur)$/;
 const PART = new Set(["{", "}", "FormatConversion", "FormatSpec", "Comment"]);
 
-/** The role of a Python file, from its name and folder. */
-export function classifyPython(path: string): "test" | "tooling" | "config" | "logic" {
+/** The role of a Python file, from its name and folder. `isUsed` is for a file in a folder called `test` that the app imports. */
+export function classifyPython(path: string, isUsed = false): "test" | "tooling" | "config" | "logic" {
   const name = path.split("/").pop() ?? path;
-  if (/^(test_.*|.*_test|conftest)\.py$/.test(name) || /(^|\/)(tests?|e2e)\//.test(path)) return "test";
+  if (/^(test_.*|.*_test|conftest)\.py$/.test(name) || (!isUsed && /(^|\/)(tests?|e2e)\//.test(path))) return "test";
   if (/(^|\/)(alembic|migrations?|revisions|seeds?|scripts?|tools?|bin)\//.test(path) || /^\.[\w-]+\//.test(path)) return "tooling";
   if (/^(setup|noxfile|tasks|fabfile)\.py$/.test(name)) return "config";
   return "logic";

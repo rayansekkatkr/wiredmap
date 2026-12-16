@@ -121,9 +121,15 @@ const PYTHON_SERVICES: typeof SERVICES = [
 
 const VALIDATION = /^(zod|yup|joi|valibot|superstruct|class-validator|express-validator|ajv)(\/|$)/;
 
+/** `typeorm` in `typeorm/repository/Repository`, and `@nestjs/typeorm` in `@nestjs/typeorm/dist`. */
+export const packageRoot = (pkg: string): string => pkg.split("/").slice(0, pkg.startsWith("@") ? 2 : 1).join("/");
+
 /** `name` is what the code imports from the package, when that matters. */
 export function serviceFor(pkg: string, name?: string): { id: string; label: string; category: ServiceCategory } | null {
-  const hit = SERVICES.find((service) => service.match.test(pkg) && (!service.only || name === undefined || service.only.test(name)));
+  const find = (wanted: string) => SERVICES.find((service) => service.match.test(wanted) && (!service.only || name === undefined || service.only.test(name)));
+  const inside = find(pkg) ? undefined : find(packageRoot(pkg));
+  // A file inside a database library still is that library. For the others, it can be a helper that contacts nothing.
+  const hit = find(pkg) ?? (inside?.category === "database" ? inside : undefined);
   return hit ? { id: `service:${hit.label}`, label: hit.label, category: hit.category } : null;
 }
 

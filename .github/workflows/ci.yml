@@ -22,6 +22,10 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Open a map in Chrome
+        run: npm run test:browser
+      - name: Fail on a serious known vulnerability in what the package installs
+        run: npm audit --omit=dev --audit-level=high
       - name: Generate a map from a clean build
         run: node dist/cli.js map test/fixtures/trap-app --out /tmp/wiredmap-out
       - name: Fetch the pilot repository at its pinned commit
@@ -40,8 +44,6 @@ jobs:
   package:
     name: Package on ${{ matrix.os }}, Node.js ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
-    # Windows was never tried before. Its result is shown without blocking a merge until it has proved stable.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:

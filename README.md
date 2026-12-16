@@ -104,11 +104,13 @@ These are leads, not verdicts. An outside client or a link built at runtime is i
 
 | Framework | Routes | What runs around a route | Tables |
 |---|---|---|---|
-| Next.js, App Router | `app/` pages and API routes | Layouts | Prisma, TypeORM, Mongoose |
-| Next.js, Pages Router | `pages/` and `pages/api/` | `_app` | Prisma, TypeORM, Mongoose |
+| Next.js, App Router | `app/` pages and API routes | Layouts, and `middleware` or `proxy` with its `matcher` | Prisma, TypeORM, Mongoose |
+| Next.js, Pages Router | `pages/` and `pages/api/` | `_app`, and `middleware` or `proxy` | Prisma, TypeORM, Mongoose |
 | Express | `app.get(...)`, `router.route(...)`, routers mounted with `use` | Middleware registered before the route | Prisma, TypeORM, Mongoose |
-| NestJS | Controllers, global prefix, versions | Guards, interceptors, pipes and middleware | Prisma, TypeORM, Mongoose |
+| NestJS | Controllers, inherited or behind a decorator of your own, global prefix, versions | Middleware, guards, interceptors and pipes, each under its own name | Prisma, TypeORM, Mongoose |
 | FastAPI | `@router.get(...)`, `include_router`, `add_api_route` | Middleware and shared dependencies | SQLAlchemy, SQLModel |
+
+A map names each protection as the code declares it. One that is missing from the map is not proof that the request is open: it can be set up in a way the scan does not read.
 
 Other databases, such as Drizzle, Supabase, Django models, MongoDB drivers or asyncpg, appear as a service rather than table by table. One repository can hold a TypeScript front end and a Python back end: a `fetch` in one is linked to the route in the other. Other JavaScript, TypeScript and Python projects still get their files, links and services, without routes to follow.
 
@@ -161,9 +163,11 @@ npm run eval:frameworks
 
 The documented routes come from API clients, OpenAPI files, Swagger comments, a Postman collection and README files, not from wiredmap. On the first five projects with such a list, the scan finds three more routes, all of them in the code. Polar documents its public API only, so its other routes are not counted either way. A trace counts as right when it reaches exactly the tables, with exactly the operations, or exactly the services that the source shows. Python imports are also compared with CPython's own parser: both agree on every import of the two FastAPI projects.
 
-A test suite also covers deliberate traps in [`test/fixtures/trap-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file. A second fixture, [`claims-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/claims-app), holds paths that reach a database in ways that are easy to miss. There is one more for each framework, and [`regressions.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/regressions.test.ts) and [`campaign.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/campaign.test.ts) keep the patterns that a new project once got wrong.
+A test suite also covers deliberate traps in [`test/fixtures/trap-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file. A second fixture, [`claims-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/claims-app), holds paths that reach a database in ways that are easy to miss. There is one more for each framework, and [`regressions.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/regressions.test.ts), [`campaign.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/campaign.test.ts), [`audit.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/audit.test.ts) and [`review.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/review.test.ts) keep the patterns that a new project once got wrong.
 
-The scanner also ran on more than 100 other open-source repositories, to look for crashes and for requests wrongly said to reach no database. They have no list of right answers, so they are not part of the results above.
+The scanner also ran on more than 150 other open-source repositories, to look for crashes and for requests wrongly said to reach no database. They have no list of right answers, so they are not part of the results above.
+
+The map itself is opened in Chrome by CI, which follows requests in it and checks that it raises no error, asks the network for nothing, and shows code from the project as text only.
 
 The check on cited lines confirms that a line mentions the claimed name, which is weaker than confirming the whole link.
 
@@ -171,9 +175,10 @@ The check on cited lines confirms that a line mentions the claimed name, which i
 
 ## Privacy and safety
 
-- **Your code never runs.** It is parsed, not executed or imported.
-- **Your project is only read.** Output goes to `.wiredmap` or to the folder you choose.
-- **Secrets are skipped.** `.env` files and private keys are never read, even when committed.
+- **Your code never runs.** It is parsed, not executed or imported. Programs that a repository names in its own Git settings do not run either.
+- **Your project is only read.** Output goes to `.wiredmap` or to the folder you choose, and never through a link found there.
+- **Links out of the project are not followed.** A folder replaced by a link to somewhere else is left out.
+- **Secrets are skipped.** `.env` files and private keys are never read, even when committed. Text shaped like a credential, or an address with a password in it, is taken out of every file the scan writes.
 - **Values are not stored.** The scan keeps environment variable names only, and strips query strings from URLs.
 - **The map contains no source code.** Line references link to GitHub at the scanned commit. Files with uncommitted changes get no link, because their lines may differ.
 - **The map cannot call out.** Libraries and fonts are bundled into the file, and its Content-Security-Policy blocks network requests.
@@ -188,7 +193,11 @@ Explanations and file paths do end up in `map.html`, so read it before sharing i
 - GraphQL resolvers, queues and scheduled jobs are followed for reach, but not shown as requests.
 - Raw SQL is not parsed. In Python, rows loaded through a relationship, and changes saved only by `commit()`, are not tied to a table.
 - When NestJS could inject one of several classes, both stay possible.
-- An address built at runtime is left out, and the map says how many are.
+- An address built at runtime is left out, and the map says how many are. The same goes for routes on an object the scan cannot read, and for those that a library adds on its own, such as the login routes of FastAPI Users.
+- What a function prepares before it declares a route counts for that route, such as a client or settings read once at startup. A request can then be shown to reach a service that only the startup used.
+- What a table runs on its own is not followed, such as a Mongoose `pre("remove")` hook, a TypeORM subscriber or a database trigger. A model handed to a general function, such as `paginate(User)`, is noted as unknown.
+- "Runs for some requests" means that at least one address of the route escapes the protection, or that the scan could not rule it out. With the `matcher` `/((?!blog/public).*)`, `/blog/[slug]` is one of these routes, because `/blog/public` belongs to it. Conditions written inside the middleware itself are not read.
+- Tables with the same name in several schemas of a monorepo are shown as one.
 - `.vue`, `.svelte` and `.astro` files are not read.
 - A Prisma client passed to other code is followed into parameters typed as a Prisma client. Elsewhere it is noted as unknown.
 - Code registered by name, as with Passport strategies, TypeDI containers or event listeners, is noted as unknown.
@@ -215,6 +224,7 @@ Options:
 
 - `--out <dir>` sets the output folder. The default is `<path>/.wiredmap`.
 - `--language <code>` sets the language for new explanations. The default is `en`.
+- `--version` prints the version.
 
 Exit codes: `0` success, `1` invalid input, `2` usage error.
 
@@ -313,10 +323,11 @@ npm ci
 npm run typecheck   # Strict TypeScript
 npm test            # Test suite
 npm run build       # Builds dist/
+npm run test:browser   # Opens a map in Chrome. WIREDMAP_BROWSER names another browser
 node dist/cli.js map /path/to/project
 npm run eval -- <path-to-repo> eval/portfolio2.truth.json
 npm run eval:frameworks   # Fetches nine public projects
-npm run check-package   # Installs the package in an empty folder and runs it
+npm run check-package   # Installs the package in an empty folder and runs it. With -- --published, the one on npm
 npm run release -- --dry-run   # Shows what would be published, without --dry-run it publishes
 ```
 

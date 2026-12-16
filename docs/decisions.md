@@ -20,6 +20,20 @@ Calling the `python3` on someone's computer would give the most faithful syntax 
 
 A middleware, a guard or a layout runs on a request without being part of what the route does. Mixing them in would make every route of an app look like it reads the session table. Leaving them out would make "no database" false. They are listed separately, and they count when that claim is made.
 
+Each one keeps the name its framework gives it: middleware, guard, interceptor, pipe, dependency or layout. A guard that a decorator adds under a condition is shown as running for some requests. One that the scan does not find is never reported as removed or absent, because it can be set up in a way the scan does not read.
+
+## "Always" covers every address, not an example
+
+`/blog/[slug]` answers `/blog/hello` and `/blog/public`. A `matcher` that leaves out `/blog/public` protects the first one only, so trying one example address says too much. The scan compares the whole set of addresses of the route with the set that the matcher accepts, and leaves out those that a more precise route answers. What it cannot settle is shown as running for some requests.
+
+## What a function prepares counts for the routes it declares
+
+In `function build() { const store = connect(); router.get("/", () => store.list()) }`, the route shows no database on its own. The local values it uses are followed as code of their own, and one that the caller provides is marked unknown. This can count something that only ran at startup, which is the safer mistake: the other way round, the map would say that a request reaches no database when it does. The server object is the exception, because it leads to every module.
+
+## Two servers can answer the same address
+
+A monorepo holds several servers, and a Next.js app can sit beside an Express one. Each route belongs to the app that serves it, and a prefix, a guard or a middleware counts only for that app. A `fetch` is tied to the server nearest to it, and to a route only when that route answers its method.
+
 ## Starting the server is not answering a request
 
 The file that creates an Express or FastAPI app also connects to the database and registers every router. That code runs once. Requests do not go through it, so traces skip it.
@@ -42,7 +56,7 @@ Two routers can both hold `/{id}` while the start of their addresses is computed
 
 ## Explanations are tied to a file hash
 
-When a file changes, its old explanation is dropped instead of quietly becoming wrong, and the agent only rereads what changed. Groups and requests carry a hash of all the files behind them, for the same reason. The guards, middleware and layouts around a request count as files behind it. The overview follows the list of pages, routes, tables and services instead, because hashing every file would ask for a new one after each typo. Text about a deleted file is dropped with a message rather than refused, so deleting a file never blocks the map.
+When a file changes, its old explanation is dropped instead of quietly becoming wrong, and the agent only rereads what changed. Groups and requests carry a hash of all the files behind them, however deep, for the same reason. The guards, middleware and layouts around a request count as files behind it. The overview follows the list of pages, routes with their methods, tables and services instead, because hashing every file would ask for a new one after each typo. Text about a deleted file is dropped with a message rather than refused, so deleting a file never blocks the map.
 
 ## Reduce the drawing, and say so
 
@@ -55,6 +69,10 @@ In a few large projects, one request can go through thousands of functions. List
 ## npm has a README of its own
 
 The README on GitHub uses alerts, diagrams and images for two themes, which npm does not render. npm also records the README it finds before it packs the files, so swapping files during packing does not change what the site shows. The release script publishes from a folder of its own instead.
+
+## A repository is not trusted
+
+People scan code they did not write. A repository can name programs in its Git settings, commit a link that leads out of its folder, or prepare a `.wiredmap` folder that points elsewhere. The scan turns those settings off, does not follow those links, and replaces a file instead of writing through it. Credentials are taken out as the files are written, at one place, so that a new field cannot bring one in.
 
 ## The report cannot phone home
 

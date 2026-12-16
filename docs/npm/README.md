@@ -35,9 +35,9 @@ The other commands work the same way, with `npx @rayansekkat/` in front, or on t
 
 | Framework | Routes | Tables |
 |---|---|---|
-| Next.js, App Router and Pages Router | Pages and API routes | Prisma, TypeORM, Mongoose |
+| Next.js, App Router and Pages Router | Pages, API routes and middleware | Prisma, TypeORM, Mongoose |
 | Express | Routers, at any depth, and middleware | Prisma, TypeORM, Mongoose |
-| NestJS | Controllers, guards and injected services | Prisma, TypeORM, Mongoose |
+| NestJS | Controllers, guards, interceptors, pipes and injected services | Prisma, TypeORM, Mongoose |
 | FastAPI | Routers, at any depth, and `Depends` | SQLAlchemy, SQLModel |
 
 Other databases and outside services, such as MongoDB, Redis, Stripe or OpenAI, appear as services.
@@ -46,7 +46,7 @@ Other databases and outside services, such as MongoDB, Redis, Stripe or OpenAI, 
 
 - Your code is parsed, never run, and the project is only read.
 - The scan uses no AI and no API key, and sends nothing anywhere.
-- `.env` files and private keys are never read.
+- `.env` files and private keys are never read, and text shaped like a credential is left out of the map.
 - The map is one HTML file that cannot reach the network.
 
 ## Plain-language explanations

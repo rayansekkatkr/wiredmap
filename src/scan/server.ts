@@ -1,7 +1,9 @@
 import { Node, SyntaxKind, type CallExpression, type ClassDeclaration, type Decorator, type Identifier } from "ts-morph";
 import type { AroundRef, RouteHandler, RouteNode, UnknownReason } from "../types.js";
 import type { ClassInfo, FileInfo } from "./analyze.js";
-import { classifyFile, routeMatcher, samplePath } from "./next.js";
+import { Addresses } from "./addresses.js";
+import { routeMatcher, runsFor, samplePath } from "./next.js";
+import { appFolder } from "./shared.js";
 
 /** What the analyser lends to route discovery. */
 export interface ServerContext {
@@ -12,6 +14,10 @@ export interface ServerContext {
   constString(info: FileInfo, node: Node | undefined): string | null;
   instanceClass(info: FileInfo, node: Node | undefined): ClassInfo | null;
   unwrap(node: Node): Node;
+  /** A test builds small apps of its own, and mounts the real routers elsewhere. */
+  isTest(path: string): boolean;
+  /** Files each file imports. */
+  importGraph: Map<string, Set<string>>;
   /** Gives nodes their own symbol and returns its id. */
   addRegion(info: FileInfo, name: string, nodes: Node[], line: number): string;
   /** Leaves nodes out of the links, such as the address in `app.get("/users", ...)`. */
@@ -36,8 +42,6 @@ function startMatcher(path: string): RegExp {
   return new RegExp(`^${start === "/" ? "/" : `${start.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(/|$)`}`);
 }
 
-/** A test builds small apps of its own, and mounts the real routers elsewhere. */
-const isTest = (path: string) => classifyFile(path, null) === "test";
 const VERBS = new Map([["get", "GET"], ["post", "POST"], ["put", "PUT"], ["patch", "PATCH"], ["delete", "DELETE"], ["head", "HEAD"], ["options", "OPTIONS"], ["all", "ANY"]]);
 const fileOf = (symbolId: string) => symbolId.slice(0, symbolId.lastIndexOf("#"));
 const nameOf = (symbolId: string) => symbolId.slice(symbolId.lastIndexOf("#") + 1);
@@ -55,26 +59,35 @@ interface Served {
   around: AroundRef[];
   /** Null when the whole address is known. Otherwise the router where the known part begins. */
   origin: string | null;
+  /** The server that answers. Two servers of one monorepo can have the same address. */
+  app: { key: string; file: string };
 }
 
-/** One route per address, with one handler per method. The first registration of a method wins, as it does at runtime. */
+/**
+ * Gives every route an id of its own. Pages and API routes of Next.js keep the plain `route:/users`, then complete
+ * addresses. A second route with the same address names the folder of its server.
+ */
+export function nameRoutes(routes: RouteNode[]) {
+  const ids = new Set<string>();
+  const rank = (route: RouteNode) => (route.framework.startsWith("next-") ? 0 : 1) + (route.prefixUnknown ? 2 : 0);
+  for (const route of [...routes].sort((a, b) => rank(a) - rank(b))) {
+    const plain = `route:${route.url}`;
+    const names = [plain, `${plain} (${route.prefixUnknown ? route.file : route.app || route.framework})`, `${plain} (${route.file})`];
+    let id = names.find((name) => !ids.has(name));
+    for (let count = 2; id === undefined; count++) if (!ids.has(`${names[2]} ${count}`)) id = `${names[2]} ${count}`;
+    ids.add(id);
+    route.id = id;
+  }
+}
+
+/** One route per server and address, with one handler per method. The first registration of a method wins, as it does at runtime. */
 export function groupRoutes(served: Served[], framework: RouteNode["framework"], limits: string[]): RouteNode[] {
   let repeated = 0;
   const routes = new Map<string, RouteNode>();
-  const ids = new Set<string>();
-  // Two routers whose start is unknown can both hold `/{id}`. They are told apart by their file.
-  const idFor = (item: Served) => {
-    const plain = `route:${item.url}`;
-    const named = ids.has(plain) ? `${plain} (${item.file})` : plain;
-    let id = named;
-    for (let count = 2; ids.has(id); count++) id = `${named} ${count}`;
-    ids.add(id);
-    return id;
-  };
   // Complete addresses come first, so that they keep the plain name.
   for (const item of [...served].sort((a, b) => Number(a.origin !== null) - Number(b.origin !== null))) {
-    const key = `${item.origin ?? ""} ${item.url}`;
-    const route = routes.get(key) ?? { id: idFor(item), url: item.url, framework, kind: "api", file: item.file, methods: [], groups: [], layouts: [], entrySymbols: [], handlers: [] };
+    const key = `${item.app.key} ${item.origin ?? ""} ${item.url}`;
+    const route: RouteNode = routes.get(key) ?? { id: "", app: appFolder(item.app.file), url: item.url, framework, kind: "api", file: item.file, methods: [], groups: [], layouts: [], entrySymbols: [], handlers: [] };
     routes.set(key, route);
     if (route.methods.includes(item.method)) {
       if (!route.entrySymbols.includes(item.entry)) repeated++;
@@ -93,12 +106,12 @@ export function groupRoutes(served: Served[], framework: RouteNode["framework"],
 export function discoverServerRoutes(context: ServerContext): ServerRoutes {
   const express = discoverExpress(context);
   const nest = discoverNest(context);
-  const limits: string[] = [];
+  const limits: string[] = [...nest.limits];
   const routes = groupRoutes(express.served, "express", limits);
-  const taken = new Set(routes.map((route) => route.url));
-  routes.push(...groupRoutes(nest.served, "nestjs", limits).filter((route) => !taken.has(route.url)));
+  routes.push(...groupRoutes(nest.served, "nestjs", limits));
   const unnamed = express.unnamed + nest.unnamed;
   if (unnamed > 0) limits.push(`${unnamed} route(s) with an address computed at runtime are not shown.`);
+  if (express.unplaced > 0) limits.push(`${express.unplaced} call(s) look like routes but are not shown: what they are registered on could not be read, or belongs to a framework the scan does not know.`);
   const partial = routes.filter((route) => route.prefixUnknown).length;
   if (partial > 0) limits.push(`${partial} route(s) are shown without the start of their address, which the scan could not read.`);
   return { routes, startupFiles: new Set([...express.startupFiles, ...nest.startupFiles]), backgroundEntries: nest.backgroundEntries, providers: nest.providers, limits };
@@ -125,6 +138,7 @@ function discoverExpress(context: ServerContext) {
   const passed = new Map<string, string>();
   const startupFiles = new Set<string>();
   let unnamed = 0;
+  let unplaced = 0;
 
   /** What `express()`, `express.Router()` and `Router()` create. */
   const created = (info: FileInfo, node: Node): "app" | "router" | null => {
@@ -140,7 +154,7 @@ function discoverExpress(context: ServerContext) {
     let current = unwrap(node);
     while (Node.isCallExpression(current)) {
       const callee = current.getExpression();
-      if (!Node.isPropertyAccessExpression(callee) || !(VERBS.has(callee.getName()) || ["use", "route", "param"].includes(callee.getName()))) break;
+      if (!Node.isPropertyAccessExpression(callee) || !(VERBS.has(callee.getName()) || ["use", "route", "param", "set", "enable", "disable", "engine"].includes(callee.getName()))) break;
       current = unwrap(callee.getExpression());
     }
     return current;
@@ -328,10 +342,27 @@ function discoverExpress(context: ServerContext) {
     return value !== undefined && (Node.isArrowFunction(value) || Node.isFunctionExpression(value) || Node.isFunctionDeclaration(value)) && value.getParameters().length === 4;
   };
 
+  /** `args.app.get("/health", (req, res) => ...)`. A client such as axios takes no function after the address. */
+  const looksLikeRoute = (info: FileInfo, call: CallExpression, object: Node): boolean => {
+    const args = call.getArguments();
+    const last = args.length > 1 ? unwrap(args.at(-1) as Node) : undefined;
+    if (!args[0] || !last || !constString(info, args[0])?.startsWith("/")) return false;
+    let start = unwrap(object);
+    while (Node.isPropertyAccessExpression(start) || Node.isCallExpression(start)) start = unwrap(start.getExpression());
+    // `http.get("/users", () => ...)` of a library that fakes answers in tests.
+    if (packageOf(info, start)) return false;
+    // `app.get("/inbox", checks, wrap(handler))`, where the name leaves little doubt.
+    const name = unwrap(object);
+    if (/(^|\.)(app|router|server|fastify)$/i.test(name.getText()) && !Node.isObjectLiteralExpression(last)) return true;
+    const symbol = resolveValue(info, last);
+    const home = symbol ? infos.get(fileOf(symbol)) : undefined;
+    return Node.isArrowFunction(last) || Node.isFunctionExpression(last) || (symbol !== null && home !== undefined && functionBehind(home, nameOf(symbol)) !== undefined);
+  };
+
   const candidates: { info: FileInfo; call: CallExpression; name: string; object: Node }[] = [];
   const calls: { info: FileInfo; call: CallExpression }[] = [];
   for (const info of infos.values()) {
-    if (isTest(info.path)) continue;
+    if (context.isTest(info.path)) continue;
     for (const call of info.source.getDescendantsOfKind(SyntaxKind.CallExpression)) {
       const callee = call.getExpression();
       if (call.getArguments().length > 0) calls.push({ info, call });
@@ -340,7 +371,8 @@ function discoverExpress(context: ServerContext) {
   }
 
   const usesExpress = [...infos.values()].some((info) => [...info.bindings.values()].some((binding) => binding.target.type === "package" && /^express(-promise-router)?$/.test(binding.target.pkg)) || /require\(\s*["']express["']\s*\)/.test(info.source.getFullText()));
-  if (!usesExpress) return { served: [] as Served[], startupFiles, unnamed };
+  // Fastify or Hono routes are written the same way. They are not read, and the report says so.
+  if (!usesExpress) return { served: [] as Served[], startupFiles, unnamed, unplaced: candidates.filter(({ info, call, name, object }) => VERBS.has(name) && looksLikeRoute(info, call, object)).length };
 
   // `registerRoutes(app)` and `require("./routes")(app)`: the parameter is that app. Twice, for a function that passes it on.
   for (let round = 0; round < 3; round++) {
@@ -377,7 +409,10 @@ function discoverExpress(context: ServerContext) {
   for (const { info, call, name, object } of candidates) {
     const key = routerKey(info, object);
     const router = key ? routers.get(key) : undefined;
-    if (!router) continue;
+    if (!router) {
+      if (VERBS.has(name) && looksLikeRoute(info, call, object)) unplaced++;
+      continue;
+    }
     if (name === "listen") {
       startupFiles.add(info.path);
       continue;
@@ -454,7 +489,7 @@ function discoverExpress(context: ServerContext) {
   const served: Served[] = [];
   const mounted = new Set([...routers.values()].flatMap((router) => router.events.flatMap((event) => (event.type === "mount" ? [event.child] : []))));
   const covers = (prefix: string, path: string) => prefix === "" || prefix === "/" || prefix === "*" || `${path}/`.startsWith(`${joinPath(prefix)}/`);
-  const visit = (router: RouterInfo, prefix: string, around: AroundRef[], trail: Set<string>, origin: string | null) => {
+  const visit = (router: RouterInfo, prefix: string, around: AroundRef[], trail: Set<string>, origin: string | null, app: Served["app"]) => {
     if (trail.has(router.key)) return;
     const next = new Set(trail).add(router.key);
     for (const event of router.events) {
@@ -462,29 +497,45 @@ function discoverExpress(context: ServerContext) {
       const before = router.events.filter((item): item is RouterEvent & { type: "use" } => item.type === "use" && (item.parameter === undefined ? (item.file !== event.file || item.order < event.order) && covers(item.path, joinPath(event.path)) : event.type === "route" && event.path.split("/").some((segment) => segment.replace(/[?*+(].*$/, "") === `:${item.parameter}`)));
       const all = [...around, ...before.map((item): AroundRef => ({ entry: item.entry, role: "middleware" }))];
       if (event.type === "route") {
-        served.push({ method: event.method, url: joinPath(prefix, event.path), entry: event.entry, file: event.file, around: all, origin });
+        served.push({ method: event.method, url: joinPath(prefix, event.path), entry: event.entry, file: event.file, around: all, origin, app });
       } else {
         const child = routers.get(event.child);
-        if (child) visit(child, joinPath(prefix, event.path), all, next, origin);
+        if (child) visit(child, joinPath(prefix, event.path), all, next, origin, app);
       }
     }
   };
   for (const router of routers.values()) {
     if (mounted.has(router.key)) continue;
-    visit(router, "", [], new Set(), router.isApp ? null : router.key);
+    visit(router, "", [], new Set(), router.isApp ? null : router.key, { key: router.key, file: router.file });
   }
   for (const router of routers.values()) if (router.isApp || router.events.length > 0) startupFiles.add(router.file);
   for (const router of routers.values()) for (const event of router.events) startupFiles.add(event.file);
-  return { served, startupFiles, unnamed };
+  return { served, startupFiles, unnamed, unplaced };
 }
 
 // ---------- NestJS ----------
 
 const NEST_VERBS = new Map([["Get", "GET"], ["Post", "POST"], ["Put", "PUT"], ["Patch", "PATCH"], ["Delete", "DELETE"], ["Head", "HEAD"], ["Options", "OPTIONS"], ["All", "ANY"], ["Sse", "GET"]]);
-const NEST_AROUND = new Set(["UseGuards", "UseInterceptors", "UsePipes"]);
-const NEST_GLOBAL_TOKENS = new Set(["APP_GUARD", "APP_INTERCEPTOR", "APP_PIPE"]);
+const NEST_AROUND = new Map<string, AroundRef["role"]>([["UseGuards", "guard"], ["UseInterceptors", "interceptor"], ["UsePipes", "pipe"]]);
+const NEST_GLOBAL_TOKENS = new Map<string, AroundRef["role"]>([["APP_GUARD", "guard"], ["APP_INTERCEPTOR", "interceptor"], ["APP_PIPE", "pipe"]]);
+const NEST_GLOBAL_CALLS = new Map<string, AroundRef["role"]>([["useGlobalGuards", "guard"], ["useGlobalInterceptors", "interceptor"], ["useGlobalPipes", "pipe"], ["use", "middleware"]]);
 /** Decorators of methods that Nest calls without a request to an address. */
 const NEST_BACKGROUND = /^(Cron|Interval|Timeout|OnEvent|EventPattern|MessagePattern|GrpcMethod|SubscribeMessage|Process|OnQueueEvent|OnWorkerEvent|Query|Mutation|Subscription|ResolveField|ResolveReference)$/;
+
+/** A server started with `NestFactory.create`, with the settings that only count for it. */
+interface NestApp {
+  key: string;
+  file: string;
+  /** Every file that starts it, such as `main.ts` and a script that writes its documentation. */
+  files: Set<string>;
+  /** Classes of the modules it loads, or null when the code does not settle them. */
+  modules: Set<string> | null;
+  controllers: Set<string>;
+  prefix: string | null;
+  excluded: string[];
+  versioned: boolean;
+  around: AroundRef[];
+}
 
 function discoverNest(context: ServerContext) {
   const { infos, classes, packageOf, resolveValue, constString, unwrap } = context;
@@ -492,15 +543,14 @@ function discoverNest(context: ServerContext) {
   const startupFiles = new Set<string>();
   const backgroundEntries: string[] = [];
   const providers = new Map<string, Set<string>>();
-  const globals: AroundRef[] = [];
   let unnamed = 0;
-  let globalPrefix: string | null = "";
-  let prefixExcluded: string[] = [];
-  let versioned = false;
+  /** Controllers with routes that no method declares. */
+  let generated = 0;
+  const limits: string[] = [];
   const consumers: { file: string; info: FileInfo; call: CallExpression }[] = [];
 
   const usesNest = [...infos.values()].some((info) => [...info.bindings.values()].some((binding) => binding.target.type === "package" && binding.target.pkg.startsWith("@nestjs/")));
-  const none = { served: [] as Served[], startupFiles, backgroundEntries, providers, unnamed };
+  const none = { served: [] as Served[], startupFiles, backgroundEntries, providers, unnamed, limits };
   if (!usesNest) return none;
 
   const fromNest = (info: FileInfo, decorator: Decorator) => packageOf(info, decorator.getNameNode())?.pkg.startsWith("@nestjs/") ?? false;
@@ -526,17 +576,121 @@ function discoverNest(context: ServerContext) {
     return text === null ? null : `token:${text}`;
   };
 
+  /** Names the classes or functions given, for the reader, without copying source text. */
+  const naming = (nodes: Node[]): string =>
+    nodes
+      .map((node) => {
+        const value = unwrap(node);
+        const named = Node.isNewExpression(value) || Node.isCallExpression(value) ? unwrap(value.getExpression()) : value;
+        return Node.isIdentifier(named) ? named.getText() : Node.isPropertyAccessExpression(named) ? named.getName() : "inline code";
+      })
+      .join(", ");
+
+  // ----- Apps: each one has its own prefix, guards and controllers.
+
+  /** Classes named in a list of modules or controllers, through `forwardRef`, `forRoot` and lists kept elsewhere. */
+  const classesIn = (info: FileInfo, node: Node | undefined, depth = 0): string[] => {
+    if (!node || depth > 4) return [];
+    const names = [...(Node.isIdentifier(node) ? [node] : []), ...node.getDescendantsOfKind(SyntaxKind.Identifier)];
+    return names.flatMap((name) => {
+      const symbol = resolveValue(info, name);
+      if (!symbol) return [];
+      if (classes.has(symbol)) return [symbol];
+      const home = infos.get(fileOf(symbol));
+      const held = home?.values.get(nameOf(symbol));
+      return home && held && held !== node && !node.getAncestors().includes(held) ? classesIn(home, held, depth + 1) : [];
+    });
+  };
+  /** `imports` and `controllers` of a module, in its decorator or in what `forRoot()` returns. */
+  const listed = (id: string, name: string): string[] => {
+    const owner = classes.get(id);
+    return owner ? owner.node.getDescendantsOfKind(SyntaxKind.ObjectLiteralExpression).flatMap((literal) => classesIn(owner.info, property(literal, name))) : [];
+  };
+  const isScript = (path: string) => /(^|\/)(bin|scripts?|tools?)\//.test(path);
+  const apps: NestApp[] = [];
   for (const info of infos.values()) {
-    for (const literal of info.source.getDescendantsOfKind(SyntaxKind.ObjectLiteralExpression)) {
-      const provide = property(literal, "provide");
-      const provided = property(literal, "useClass") ?? property(literal, "useExisting");
-      if (!provide || !provided) continue;
-      const implementation = resolveValue(info, provided);
-      const token = packageOf(info, provide);
-      if (token && NEST_GLOBAL_TOKENS.has(token.name)) {
-        globals.push({ entry: context.addRegion(info, `${token.name} (line ${literal.getStartLineNumber()})`, [provided], literal.getStartLineNumber()), role: "middleware" });
+    if (context.isTest(info.path)) continue;
+    for (const call of info.source.getDescendantsOfKind(SyntaxKind.CallExpression)) {
+      const callee = call.getExpression();
+      if (!Node.isPropertyAccessExpression(callee) || callee.getName() !== "create" || packageOf(info, callee.getExpression())?.name !== "NestFactory") continue;
+      startupFiles.add(info.path);
+      const start = classesIn(info, call.getArguments()[0]);
+      // The same module started twice is the same server.
+      const key = start.length > 0 ? [...start].sort().join() : `${info.path}@${call.getPos()}`;
+      const same = apps.find((app) => app.key === key);
+      if (same) {
+        same.files.add(info.path);
+        if (isScript(same.file) && !isScript(info.path)) same.file = info.path;
         continue;
       }
+      const modules = new Set(start);
+      for (const id of modules) for (const next of listed(id, "imports")) modules.add(next);
+      const controllers = new Set([...modules].flatMap((id) => listed(id, "controllers")));
+      apps.push({ key, file: info.path, files: new Set([info.path]), modules: start.length > 0 ? modules : null, controllers, prefix: "", excluded: [], versioned: false, around: [] });
+    }
+  }
+  // Without `NestFactory.create`, as in a library of modules, everything counts as one app.
+  if (apps.length === 0) apps.push({ key: "nest", file: "", files: new Set(), modules: null, controllers: new Set(), prefix: "", excluded: [], versioned: false, around: [] });
+  const shared = (a: string, b: string) => {
+    const left = a.split("/");
+    const right = b.split("/");
+    let count = 0;
+    while (count < left.length - 1 && left[count] === right[count]) count++;
+    return count;
+  };
+  /** The app whose file is closest, for code that no module list leads to. */
+  const closest = (file: string): NestApp[] => {
+    const best = Math.max(...apps.map((app) => shared(app.file, file)));
+    const near = apps.filter((app) => shared(app.file, file) === best);
+    return near.length > 0 ? near : apps;
+  };
+  /** Apps set up by this file: its own, or the ones whose start calls a helper written here. */
+  const appsOf = (file: string): NestApp[] => {
+    if (apps.length === 1) return apps;
+    const own = apps.filter((app) => app.files.has(file));
+    if (own.length > 0) return own;
+    const callers = apps.filter((app) => [...app.files].some((start) => context.importGraph.get(start)?.has(file)));
+    return callers.length > 0 ? callers : apps;
+  };
+  const appsWithModule = (id: string | null, file: string): NestApp[] => {
+    if (apps.length === 1) return apps;
+    const loaded = id === null ? [] : apps.filter((app) => app.modules?.has(id));
+    return loaded.length > 0 ? loaded : closest(file);
+  };
+  const appsWithController = (id: string, file: string): NestApp[] => {
+    if (apps.length === 1) return apps;
+    const loaded = apps.filter((app) => app.controllers.has(id));
+    return loaded.length > 0 ? loaded : closest(file);
+  };
+  const classAround = (info: FileInfo, node: Node): string | null => {
+    const found = node.getFirstAncestor((item) => Node.isClassDeclaration(item));
+    return [...classes.values()].find((item) => item.info === info && item.node === found)?.id ?? null;
+  };
+  /** `app` in `app.useGlobalGuards(...)`: made by NestFactory, or received as an `INestApplication`. */
+  const isNestApp = (info: FileInfo, node: Node): boolean => {
+    const value = unwrap(node);
+    const declaration = Node.isIdentifier(value) ? value.getSymbol()?.getDeclarations()?.[0] : undefined;
+    if (!declaration) return false;
+    if (Node.isParameterDeclaration(declaration)) return /^(INestApplication|NestExpressApplication|NestFastifyApplication)\b/.test(declaration.getTypeNode()?.getText() ?? "");
+    if (!Node.isVariableDeclaration(declaration)) return false;
+    const type = declaration.getTypeNode()?.getText() ?? "";
+    return /^(INestApplication|NestExpressApplication|NestFastifyApplication)\b/.test(type) || /\bNestFactory\b/.test(declaration.getInitializer()?.getText() ?? "");
+  };
+
+  for (const info of infos.values()) {
+    if (context.isTest(info.path)) continue;
+    for (const literal of info.source.getDescendantsOfKind(SyntaxKind.ObjectLiteralExpression)) {
+      const provide = property(literal, "provide");
+      const provided = property(literal, "useClass") ?? property(literal, "useExisting") ?? property(literal, "useFactory") ?? property(literal, "useValue");
+      if (!provide || !provided) continue;
+      const token = packageOf(info, provide);
+      const role = token ? NEST_GLOBAL_TOKENS.get(token.name) : undefined;
+      if (token && role) {
+        const around: AroundRef = { entry: context.addRegion(info, `${token.name} ${naming([provided])} (line ${literal.getStartLineNumber()})`, [provided], literal.getStartLineNumber()), role };
+        for (const app of appsWithModule(classAround(info, literal), info.path)) app.around.push(around);
+        continue;
+      }
+      const implementation = resolveValue(info, provided);
       const key = tokenKey(info, provide);
       if (key && implementation && classes.has(implementation)) (providers.get(key) ?? providers.set(key, new Set()).get(key))?.add(implementation);
     }
@@ -545,91 +699,234 @@ function discoverNest(context: ServerContext) {
       if (!Node.isPropertyAccessExpression(callee)) continue;
       const name = callee.getName();
       const args = call.getArguments();
-      if (name === "create" && packageOf(info, callee.getExpression())?.name === "NestFactory") startupFiles.add(info.path);
-      if (!startupFiles.has(info.path) && !["forRoutes"].includes(name)) continue;
+      if (name === "forRoutes") {
+        consumers.push({ file: info.path, info, call });
+        continue;
+      }
+      const role = NEST_GLOBAL_CALLS.get(name);
+      if (!role && name !== "setGlobalPrefix" && name !== "enableVersioning") continue;
+      if (!isNestApp(info, callee.getExpression()) && (name === "use" || !apps.some((app) => app.files.has(info.path)))) continue;
       if (name === "setGlobalPrefix") {
-        globalPrefix = constString(info, args[0]);
-        prefixExcluded = pathsOf(info, property(args[1], "exclude")) ?? [];
+        for (const app of appsOf(info.path)) {
+          app.prefix = constString(info, args[0]);
+          app.excluded = pathsOf(info, property(args[1], "exclude")) ?? [];
+        }
       } else if (name === "enableVersioning") {
         const type = property(args[0], "type");
-        versioned = !type || type.getText().endsWith(".URI");
-      } else if (/^useGlobal(Guards|Interceptors|Pipes)$/.test(name) && args.length > 0) {
-        globals.push({ entry: context.addRegion(info, `${name} (line ${call.getStartLineNumber()})`, args, call.getStartLineNumber()), role: "middleware" });
-      } else if (name === "forRoutes") {
-        consumers.push({ file: info.path, info, call });
+        for (const app of appsOf(info.path)) app.versioned = !type || type.getText().endsWith(".URI");
+      } else if (role) {
+        // `app.use("/docs", handler)` runs for some addresses only, and is not about the routes of a controller.
+        if (args.length === 0 || (name === "use" && args.length > 1)) continue;
+        const around: AroundRef = { entry: context.addRegion(info, `${name} ${naming(args)} (line ${call.getStartLineNumber()})`, args, call.getStartLineNumber()), role };
+        for (const app of appsOf(info.path)) app.around.push(around);
       }
     }
   }
 
+  // ----- Controllers.
+
+  /** Guards, interceptors and pipes of a class or a method, including those inside a decorator of the project's own. */
+  const aroundOf = (info: FileInfo, node: { getDecorators(): Decorator[] }, name: string): AroundRef[] => {
+    const found: AroundRef[] = [];
+    for (const decorator of node.getDecorators()) {
+      const role = NEST_AROUND.get(decorator.getName());
+      if (role && fromNest(info, decorator)) {
+        if (decorator.getArguments().length > 0) found.push({ entry: context.addRegion(info, `${name} @${decorator.getName()}(${naming(decorator.getArguments())})`, decorator.getArguments(), decorator.getStartLineNumber()), role });
+        continue;
+      }
+      found.push(...composed(info, decorator.getNameNode()));
+    }
+    return found;
+  };
+  const known = new Map<string, AroundRef[]>();
+  const isConditional = (node: Node, inside: Node) => node.getAncestors().some((item) => item !== inside && item.getPos() >= inside.getPos() && (Node.isIfStatement(item) || Node.isConditionalExpression(item) || (Node.isBinaryExpression(item) && ["&&", "||", "??"].includes(item.getOperatorToken().getText()))));
+  /** `const Admin = () => applyDecorators(UseGuards(AdminGuard))`, used as `@Admin()`. */
+  const composed = (info: FileInfo, node: Node, depth = 0): AroundRef[] => {
+    const symbol = depth > 3 ? null : resolveValue(info, node);
+    if (!symbol) return [];
+    const ready = known.get(symbol);
+    if (ready) return ready;
+    const found: AroundRef[] = [];
+    known.set(symbol, found);
+    const home = infos.get(fileOf(symbol));
+    const body = home?.values.get(nameOf(symbol)) ?? home?.source.getFunction(nameOf(symbol));
+    if (!home || !body) return found;
+    for (const call of [...(Node.isCallExpression(body) ? [body] : []), ...body.getDescendantsOfKind(SyntaxKind.CallExpression)]) {
+      const from = packageOf(home, call.getExpression());
+      const role = from?.pkg.startsWith("@nestjs/") ? NEST_AROUND.get(from.name) : undefined;
+      const sometimes = isConditional(call, body);
+      if (role && from && call.getArguments().length > 0) found.push({ entry: context.addRegion(home, `${nameOf(symbol)} @${from.name}(${naming(call.getArguments())}) (line ${call.getStartLineNumber()})`, call.getArguments(), call.getStartLineNumber()), role, ...(sometimes ? { sometimes } : {}) });
+      else if (!from && Node.isIdentifier(call.getExpression())) found.push(...composed(home, call.getExpression(), depth + 1).map((item) => (sometimes ? { ...item, sometimes } : item)));
+    }
+    return found;
+  };
+
+  /** An argument, with the file it is written in. Undefined when it is left out. */
+  type Written = { info: FileInfo; node: Node } | undefined;
+  /** `@Controller("users")`, also as `@Api("users")` with `const Api = (name) => applyDecorators(Controller(name), ...)`. */
+  const named = (info: FileInfo, node: { getDecorators(): Decorator[] }, names: ReadonlySet<string> | ReadonlyMap<string, unknown>): { name: string; first: Written }[] =>
+    node.getDecorators().flatMap((decorator) => {
+      const args = decorator.getArguments();
+      if (fromNest(info, decorator)) {
+        if (!names.has(decorator.getName())) return [];
+        if (args[0]) context.ignore(args[0]);
+        return [{ name: decorator.getName(), first: args[0] && { info, node: args[0] } }];
+      }
+      return insideComposed(
+        info,
+        decorator.getNameNode(),
+        args.map((item) => ({ info, node: item })),
+        names
+      );
+    });
+  function insideComposed(info: FileInfo, callee: Node, given: Written[], names: ReadonlySet<string> | ReadonlyMap<string, unknown>, depth = 0): { name: string; first: Written }[] {
+    const symbol = depth > 3 ? null : resolveValue(info, callee);
+    const home = symbol ? infos.get(fileOf(symbol)) : undefined;
+    const body = symbol && home ? (home.values.get(nameOf(symbol)) ?? home.source.getFunction(nameOf(symbol))) : undefined;
+    if (!home || !body) return [];
+    const value = unwrap(body);
+    const parameters = Node.isArrowFunction(value) || Node.isFunctionExpression(value) || Node.isFunctionDeclaration(value) ? value.getParameters() : [];
+    const placed = (argument: Node | undefined): Written => {
+      if (!argument) return undefined;
+      const index = Node.isIdentifier(argument) ? parameters.findIndex((parameter) => parameter.getName() === argument.getText()) : -1;
+      if (index < 0) return { info: home, node: argument };
+      const standard = parameters[index]?.getInitializer();
+      return given[index] ?? (standard && { info: home, node: standard });
+    };
+    return [...(Node.isCallExpression(value) ? [value] : []), ...value.getDescendantsOfKind(SyntaxKind.CallExpression)].flatMap((call) => {
+      const from = packageOf(home, call.getExpression());
+      if (from) {
+        if (from.pkg !== "@nestjs/common" || !names.has(from.name)) return [];
+        const argument = call.getArguments()[0];
+        // `Controller({ path: name })`: the name inside the object is the one given.
+        const path = property(argument, "path");
+        return [{ name: from.name, first: path ? placed(path) : placed(argument) }];
+      }
+      return Node.isIdentifier(call.getExpression()) ? insideComposed(home, call.getExpression(), call.getArguments().map(placed), names, depth + 1) : [];
+    });
+  }
+  /** A class and the ones it extends in the project. NestJS also serves the routes written in a parent. */
+  const lineage = (owner: ClassInfo): ClassInfo[] => {
+    const found = [owner];
+    for (let current = owner; found.length < 10; ) {
+      const symbol = resolveValue(current.info, current.node.getExtends()?.getExpression());
+      const parent = symbol ? classes.get(symbol) : undefined;
+      if (!parent || found.includes(parent)) break;
+      found.push(parent);
+      current = parent;
+    }
+    return found;
+  };
+  const CLASS_KINDS = new Set(["Controller", "WebSocketGateway", "Processor", "Resolver"]);
+  const controllers = new Set<ClassInfo>();
+  const withRoutes = new Set<ClassInfo>();
+
   for (const owner of classes.values()) {
     const { info, node } = owner;
-    if (isTest(info.path)) continue;
-    const classDecorators = decorators(info, node as ClassDeclaration);
-    const controller = classDecorators.find((decorator) => decorator.getName() === "Controller");
-    const background = classDecorators.some((decorator) => ["WebSocketGateway", "Processor", "Resolver"].includes(decorator.getName()));
+    if (context.isTest(info.path)) continue;
+    const kinds = named(info, node as ClassDeclaration, CLASS_KINDS);
+    const controller = kinds.find((kind) => kind.name === "Controller");
+    const background = kinds.some((kind) => kind.name !== "Controller");
     let bases: string[] | null = [""];
     let version: string | null = null;
-    const around: AroundRef[] = [];
+    let around: AroundRef[] = [];
     if (controller) {
-      const argument = controller.getArguments()[0];
+      const argument = controller.first?.node;
+      const home = controller.first?.info ?? info;
       const options = argument && Node.isObjectLiteralExpression(unwrap(argument)) ? argument : undefined;
-      bases = options ? pathsOf(info, property(options, "path")) : pathsOf(info, argument);
-      version = constString(info, property(options, "version"));
-      if (argument) context.ignore(argument);
-      for (const decorator of classDecorators.filter((item) => NEST_AROUND.has(item.getName()) && item.getArguments().length > 0)) {
-        around.push({ entry: context.addRegion(info, `${owner.name} @${decorator.getName()}`, decorator.getArguments(), decorator.getStartLineNumber()), role: "middleware" });
+      bases = options ? pathsOf(home, property(options, "path")) : pathsOf(home, argument);
+      version = constString(home, property(options, "version"));
+      around = aroundOf(info, node as ClassDeclaration, owner.name);
+      // What protects a parent class counts, unless this class sets its own.
+      for (const parent of lineage(owner).slice(1)) {
+        const own = new Set(around.map((item) => item.role));
+        around.push(...aroundOf(parent.info, parent.node as ClassDeclaration, parent.name).filter((item) => !own.has(item.role)));
       }
     }
-    for (const method of node.getInstanceMethods()) {
+    const written = new Set<string>();
+    const methods = (controller ? lineage(owner) : [owner]).flatMap((home) =>
+      home.node.getInstanceMethods().flatMap((method) => {
+        if (written.has(method.getName())) return [];
+        written.add(method.getName());
+        return [{ home, method }];
+      })
+    );
+    if (controller) for (const home of lineage(owner)) controllers.add(home);
+    // `extends CrudController(User)`, or `@Crud({ model: User })` from a library, on a class that declares no route itself.
+    const isBuilt = node.getExtends() && Node.isCallExpression(node.getExtendsOrThrow().getExpression());
+    const isDecorated = (node as ClassDeclaration).getDecorators().some((item) => /crud|resource|rest/i.test(item.getName()) && !fromNest(info, item));
+    if (controller && (isBuilt || isDecorated)) generated++;
+    for (const { home, method } of methods) {
+      const { info } = home;
       const own = decorators(info, method);
-      const entry = `${owner.id}.${method.getName()}`;
+      const entry = `${home.id}.${method.getName()}`;
       if (background || own.some((decorator) => NEST_BACKGROUND.test(decorator.getName()))) backgroundEntries.push(entry);
+      const verbs = named(info, method, NEST_VERBS);
+      if (verbs.length > 0) withRoutes.add(home);
       if (!controller) continue;
-      for (const decorator of own) {
-        const verb = NEST_VERBS.get(decorator.getName());
-        if (!verb || packageOf(info, decorator.getNameNode())?.pkg !== "@nestjs/common") continue;
-        const argument = decorator.getArguments()[0];
-        const endings = pathsOf(info, argument);
-        if (argument) context.ignore(argument);
+      const aroundMethod = verbs.length > 0 ? aroundOf(info, method, `${home.name}.${method.getName()}`) : [];
+      for (const { name: verb, first } of verbs) {
+        const endings = pathsOf(first?.info ?? info, first?.node);
         if (!bases || !endings) {
           unnamed++;
           continue;
         }
-        for (const base of bases) {
-          for (const ending of endings) {
-            const path = joinPath(base, ending);
-            const prefixed = !prefixExcluded.map((item) => joinPath(item)).includes(path);
-            const url = joinPath(prefixed ? (globalPrefix ?? "") : "", versioned && version ? `v${version}` : "", path);
-            served.push({ method: verb, url, entry, file: info.path, around: [...globals, ...around], origin: prefixed && globalPrefix === null ? "global prefix" : null, controller: owner.id, path });
+        for (const app of appsWithController(owner.id, info.path)) {
+          for (const base of bases) {
+            for (const ending of endings) {
+              const path = joinPath(base, ending);
+              const prefixed = !app.excluded.map((item) => joinPath(item)).includes(path);
+              const url = joinPath(prefixed ? (app.prefix ?? "") : "", app.versioned && version ? `v${version}` : "", path);
+              served.push({ method: NEST_VERBS.get(verb) as string, url, entry, file: info.path, around: [...app.around, ...around, ...aroundMethod], origin: prefixed && app.prefix === null ? "global prefix" : null, app: { key: app.key, file: app.file || info.path }, controller: owner.id, path });
+            }
           }
         }
       }
     }
   }
 
+  const orphans = [...withRoutes].filter((item) => !controllers.has(item)).length;
+  if (orphans > 0) limits.push(`${orphans} NestJS class(es) have methods that answer requests, but no controller address the scan could read. Their routes are not shown.`);
+  if (generated > 0) limits.push(`${generated} NestJS controller(s) get routes from a library or from a class that a function builds. Those routes are not shown.`);
+
   // `consumer.apply(AuthMiddleware).forRoutes(...)` runs only for the addresses it names.
+  const addresses = new Addresses();
   for (const { info, call } of consumers) {
     let current = unwrap(call.getExpressionIfKindOrThrow(SyntaxKind.PropertyAccessExpression).getExpression());
     let applied: Node[] = [];
+    const excluded: { matcher: RegExp; verb: string | undefined }[] = [];
+    const ruleOf = (argument: Node) => {
+      const path = constString(info, argument) ?? constString(info, property(argument, "path"));
+      const verb = property(argument, "method")?.getText().split(".").pop();
+      return path === null ? null : { matcher: startMatcher(path), verb: verb === "ALL" ? undefined : verb };
+    };
     while (Node.isCallExpression(current)) {
       const callee = current.getExpression();
       if (!Node.isPropertyAccessExpression(callee)) break;
       if (callee.getName() === "apply") applied = current.getArguments();
+      if (callee.getName() === "exclude") excluded.push(...current.getArguments().flatMap((argument) => ruleOf(argument) ?? []));
       current = unwrap(callee.getExpression());
     }
     if (applied.length === 0) continue;
-    const entry = context.addRegion(info, `middleware (line ${call.getStartLineNumber()})`, applied, call.getStartLineNumber());
-    for (const argument of call.getArguments()) {
+    const entry = context.addRegion(info, `middleware ${naming(applied)} (line ${call.getStartLineNumber()})`, applied, call.getStartLineNumber());
+    const inApps = new Set(appsWithModule(classAround(info, call), info.path).map((app) => app.key));
+    /** `/users/me` is one of the addresses of `/users/:id`, so a rule can count for a part of a route. */
+    const covers = (route: (typeof served)[number], rules: { matcher: RegExp; verb: string | undefined }[]) => {
+      const own = rules.filter((rule) => !rule.verb || rule.verb === route.method).map((rule) => ({ matcher: rule.matcher, isSure: true }));
+      return own.length === 0 ? "never" : runsFor(addresses, own, route.path);
+    };
+    const given = call.getArguments().map((argument) => {
       context.ignore(argument);
-      const controller = resolveValue(info, argument);
-      const path = constString(info, argument) ?? constString(info, property(argument, "path"));
-      const verb = property(argument, "method")?.getText().split(".").pop();
-      const pattern = path === null ? null : startMatcher(path);
-      for (const route of served) {
-        const matches = controller ? route.controller === controller : pattern !== null && pattern.test(samplePath(route.path)) && (!verb || verb === "ALL" || verb === route.method);
-        if (matches) route.around = [{ entry, role: "middleware" }, ...route.around];
-      }
+      return { controller: resolveValue(info, argument), rule: ruleOf(argument) };
+    });
+    for (const route of served) {
+      if (!inApps.has(route.app.key)) continue;
+      const isNamed = given.some(({ controller }) => controller && route.controller === controller);
+      const runs = isNamed ? "always" : covers(route, given.flatMap(({ controller, rule }) => (controller || !rule ? [] : [rule])));
+      const left = covers(route, excluded);
+      if (runs === "never" || left === "always") continue;
+      route.around = [{ entry, role: "middleware", ...(runs === "sometimes" || left === "sometimes" ? { sometimes: true } : {}) }, ...route.around];
     }
   }
-  return { ...none, served: served as Served[], unnamed };
+  return { ...none, served: served as Served[], unnamed, limits };
 }
