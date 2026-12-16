@@ -79,7 +79,7 @@ The first view shows the whole app in a few blocks: screens, API routes, app log
 
 ### Follow a request
 
-Pick a page or API route to see the path the code takes, down to the tables and services it reaches. Steps appear in the order the code reaches them, and each wire carries the line number that proves it.
+Pick a page or API route to see the path the code takes, down to the tables and services it reaches. Each wire carries the line number that proves it. The map shows every way the code can go, as it is written: one side of an `if` may not run, and calls made together have no order.
 
 ![A traced API route, with evidence for each link](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/request-flow.png)
 
@@ -87,7 +87,7 @@ In this example, the scan proves that `POST /api/contact` validates its input wi
 
 ### Plain-language explanations
 
-Each file, group and request can carry a short explanation written by your coding agent, for someone who cannot read code. When a file changes, its old explanation is dropped instead of quietly becoming wrong, and so is the text of every group and request that goes through it.
+Each file, group and request can carry a short explanation written by your coding agent, for someone who cannot read code. When a file changes, its old explanation is dropped instead of quietly becoming wrong, and so is the text of every group and request that goes through it, including the guards, middleware and layouts around a request.
 
 ### Worth checking
 
@@ -139,7 +139,7 @@ npm run eval -- <path-to-repo> [truth-file.json]
 | Hand-written links to data, services, validation and routes | 12 of 12 found, 0 invented | Not annotated |
 | Hand-written expectations for request traces and leads | 40 of 40 | Not annotated |
 | Imports compared with TypeScript's `preProcessFile` | 100% recall, 100% precision | 99.6% recall, 100% precision |
-| Proven links whose cited line contains the claimed name | 179 of 179 | 1,902 of 1,904 |
+| Proven links whose cited line contains the claimed name | 179 of 179 | 1,909 of 1,912 |
 
 **Back ends**, on projects by other authors at a fixed commit:
 
@@ -161,7 +161,9 @@ npm run eval:frameworks
 
 The documented routes come from API clients, OpenAPI files, Swagger comments, a Postman collection and README files, not from wiredmap. On the first five projects with such a list, the scan finds three more routes, all of them in the code. Polar documents its public API only, so its other routes are not counted either way. A trace counts as right when it reaches exactly the tables, with exactly the operations, or exactly the services that the source shows. Python imports are also compared with CPython's own parser: both agree on every import of the two FastAPI projects.
 
-A test suite also covers deliberate traps in [`test/fixtures/trap-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file. A second fixture, [`claims-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/claims-app), holds paths that reach a database in ways that are easy to miss. There is one more for each framework, and [`regressions.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/regressions.test.ts) keeps the patterns that a new project once got wrong.
+A test suite also covers deliberate traps in [`test/fixtures/trap-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file. A second fixture, [`claims-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/claims-app), holds paths that reach a database in ways that are easy to miss. There is one more for each framework, and [`regressions.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/regressions.test.ts) and [`campaign.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/campaign.test.ts) keep the patterns that a new project once got wrong.
+
+The scanner also ran on 81 other open-source repositories, to look for crashes and for requests wrongly said to reach no database. They have no list of right answers, so they are not part of the results above.
 
 The check on cited lines confirms that a line mentions the claimed name, which is weaker than confirming the whole link.
 
@@ -188,12 +190,15 @@ Explanations and file paths do end up in `map.html`, so read it before sharing i
 - When NestJS could inject one of several classes, both stay possible.
 - An address built at runtime is left out, and the map says how many are.
 - `.vue`, `.svelte` and `.astro` files are not read.
-- A Prisma client passed to other code is followed only into parameters typed as a Prisma client. Elsewhere it is noted as unknown.
-- A monorepo is scanned one app at a time. Packages from the same workspace are noted as unknown.
+- A Prisma client passed to other code is followed into parameters typed as a Prisma client. Elsewhere it is noted as unknown.
+- Code registered by name, as with Passport strategies, TypeDI containers or event listeners, is noted as unknown.
+- In a monorepo, packages of the same workspace are followed only when the folder you scan contains them.
 - Links built at runtime stay possible or unknown.
 - When two functions answer the same method and address, for example for two API versions, only the first is shown. The map says how many are left out.
 - A value kept on the request, such as `req.db`, is followed when every assignment leads to the same library. Otherwise the path is marked unknown.
-- A 300-file project takes a few seconds to scan. One with 2,500 files takes about half a minute, and its map is heavy to open.
+- A 300-file project takes a few seconds to scan, and one with 2,500 files about half a minute. The largest tried so far, with more than 5,000 files, take up to five minutes and make maps of up to 140 MB, which are heavy to open.
+- Above 3,000 files in one language, test files are left out. A project that needs more memory than the computer has is refused, with smaller folders to scan instead.
+- A request that goes through more than 300 functions shows only the shortest way to each table and service.
 
 ## Reference
 
@@ -311,7 +316,11 @@ npm run build       # Builds dist/
 node dist/cli.js map /path/to/project
 npm run eval -- <path-to-repo> eval/portfolio2.truth.json
 npm run eval:frameworks   # Fetches nine public projects
+npm run check-package   # Installs the package in an empty folder and runs it
+npm run release -- --dry-run   # Shows what would be published, without --dry-run it publishes
 ```
+
+npm shows its own README, kept in [`docs/npm/README.md`](https://github.com/rayansekkatkr/wiredmap/blob/main/docs/npm/README.md). Use `npm run release` rather than `npm publish`, which would send this one.
 
 The truth file is pinned to one commit of `portfolio2`, and the check stops if the repository is at another commit. CI fetches that exact commit. See [`.github/workflows/ci.yml`](https://github.com/rayansekkatkr/wiredmap/blob/main/.github/workflows/ci.yml).
 
@@ -326,6 +335,7 @@ src/
   types.ts          The graph format shared by the scanner and the map
   explain.ts        Lists missing explanations and validates agent text
   render.ts         Builds the single-file HTML page
+  pack.ts           Stores once what several requests share
   scan/
     files.ts        Finds files, skips secrets, reads Git information
     next.ts         Next.js conventions and route matching
@@ -346,6 +356,8 @@ test/               Test suite and fixtures
 demo/               Explanations and build script for the live demo
 eval/               Accuracy checks and hand-written expectations
 docs/decisions.md   Why the project is built this way
+docs/npm/README.md  The README shown on npm
+scripts/            Publishes the package with that README, and tests it once installed
 ```
 
 </details>

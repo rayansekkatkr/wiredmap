@@ -36,3 +36,28 @@ jobs:
         run: npm run eval:frameworks
       - name: Fail if the demo explanations are out of date
         run: sh demo/build.sh /tmp/pilot /tmp/demo
+
+  package:
+    name: Package on ${{ matrix.os }}, Node.js ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    # Windows was never tried before. Its result is shown without blocking a merge until it has proved stable.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        node: [20, 22, 24]
+        include:
+          - os: macos-latest
+            node: 22
+          - os: windows-latest
+            node: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - name: Install the package in an empty folder and run it
+        run: npm run check-package
