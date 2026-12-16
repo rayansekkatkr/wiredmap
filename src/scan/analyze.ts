@@ -7,8 +7,8 @@ import { buildPagesRoutes, buildRoutes, compareSpecificity, HTTP_METHODS, routeM
 import { modelFromClass, ormOperation, type OrmFlavour } from "./orm.js";
 import { delegateName, isInside, operationKind } from "./prismaSchema.js";
 import { discoverServerRoutes } from "./server.js";
+import { MODULE_SYMBOL } from "./trace.js";
 
-export const MODULE_SYMBOL = "<module>";
 const ASSET_SPECIFIER = /\.(css|scss|sass|less|json|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|pdf|txt|md|mdx)(\?.*)?$/i;
 const PRISMA_PACKAGE = /^@prisma\/client(\/(edge|wasm))?$/;
 const RAW_SQL = new Set(["$queryRaw", "$queryRawUnsafe", "$executeRaw", "$executeRawUnsafe"]);
@@ -83,7 +83,7 @@ export interface AnalysisResult {
   limits: string[];
 }
 
-function readProjectCompilerOptions(root: string): ts.CompilerOptions {
+function readProjectCompilerOptions(root: string, folder = root): ts.CompilerOptions {
   const base: ts.CompilerOptions = {
     allowJs: true,
     checkJs: false,
@@ -98,13 +98,13 @@ function readProjectCompilerOptions(root: string): ts.CompilerOptions {
     types: [],
     skipLibCheck: true,
   };
-  const configPath = join(root, "tsconfig.json");
-  if (!existsSync(configPath)) return base;
+  const configPath = [join(folder, "tsconfig.json"), join(folder, "jsconfig.json")].find((path) => existsSync(path));
+  if (!configPath) return base;
   const parsed = ts.readConfigFile(configPath, ts.sys.readFile);
   if (parsed.error) return base;
   // Only path mapping is taken from the project: `include` globs and plugins are ignored.
-  const content = ts.parseJsonConfigFileContent({ compilerOptions: parsed.config.compilerOptions ?? {}, extends: parsed.config.extends, files: [] }, ts.sys, root, undefined, configPath);
-  return { ...base, paths: content.options.paths, baseUrl: content.options.baseUrl ?? (content.options.paths ? root : undefined) };
+  const content = ts.parseJsonConfigFileContent({ compilerOptions: parsed.config.compilerOptions ?? {}, extends: parsed.config.extends, files: [] }, ts.sys, folder, undefined, configPath);
+  return { ...base, paths: content.options.paths, baseUrl: content.options.baseUrl ?? (content.options.paths ? folder : undefined) };
 }
 
 function matchesPathAlias(specifier: string, options: ts.CompilerOptions): boolean {
@@ -139,7 +139,17 @@ function candidatePaths(specifier: string, fromFile: string, root: string, optio
   });
 }
 
-function createResolver(root: string, options: ts.CompilerOptions, scanned: Set<string>, context: ProjectContext) {
+function createResolver(root: string, rootOptions: ts.CompilerOptions, scanned: Set<string>, context: ProjectContext) {
+  // A repository can hold a front end and a back end, each with its own aliases such as `@/lib`.
+  const byFolder = new Map<string, ts.CompilerOptions>([[".", rootOptions]]);
+  const optionsFor = (folder: string): ts.CompilerOptions => {
+    const known = byFolder.get(folder);
+    if (known) return known;
+    const own = readProjectCompilerOptions(root, join(root, folder));
+    const options = own.paths || own.baseUrl ? own : optionsFor(dirname(folder));
+    byFolder.set(folder, options);
+    return options;
+  };
   const inside = (path: string) => !relative(root, path).startsWith("..");
   const host: ts.ModuleResolutionHost = {
     fileExists: (path) => inside(path) && existsSync(path) && statSync(path).isFile(),
@@ -151,6 +161,7 @@ function createResolver(root: string, options: ts.CompilerOptions, scanned: Set<
     const key = `${dirname(fromFile)}\0${specifier}`;
     const cached = cache.get(key);
     if (cached) return cached;
+    const options = optionsFor(dirname(fromFile));
     let result: ImportTarget;
     const internal = specifier.startsWith(".") || specifier.startsWith("/") || matchesPathAlias(specifier, options);
     const packageName = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
@@ -1034,7 +1045,10 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       const decorator = item.node.getDecorator(name);
       return decorator ? (packageOf(item.info, decorator.getNameNode())?.pkg ?? null) : null;
     });
-    if (found) modelsBySymbol.set(item.id, found);
+    if (!found) continue;
+    // Two folders can each have a `User` entity, one per database.
+    if ([...modelsBySymbol.values()].some(({ model }) => model.id === found.model.id)) found.model = { ...found.model, id: `${found.model.id} (${item.info.path})`, name: `${found.model.name} (${item.info.path})` };
+    modelsBySymbol.set(item.id, found);
   }
   for (const info of infos.values()) {
     for (const [name, value] of info.values) {
@@ -1156,8 +1170,10 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     unknowns.push({ file, owner, line: node.getStartLineNumber(), reason, ...(detail ? { detail } : {}) });
   }
 
-  function usePackage(pkg: string, from: string, node: Node, file: string, detail?: string) {
-    const service = serviceFor(pkg, detail);
+  /** `name` is what the code imports from the package. `shown` is the word on the cited line, when it differs. */
+  function usePackage(pkg: string, from: string, node: Node, file: string, name?: string, shown = name) {
+    const detail = shown === COMMONJS || shown === "default" ? node.getText().match(/^\w+/)?.[0] : shown;
+    const service = serviceFor(pkg, name === COMMONJS ? "default" : name);
     if (service) {
       services.set(service.id, { id: service.id, pkg, label: service.label, category: service.category });
       addEdge(from, service.id, "uses-service", "proven", node, file, detail);
@@ -1281,16 +1297,47 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
         const used = followed ? (classifyMember(node) ?? usage) : usage;
         const detail = binding.importedName === "*" || binding.importedName === COMMONJS ? id.getText() : binding.importedName;
         const targets = resolved ? (narrow(resolved, node) ?? [resolved]) : [`${binding.target.file}#${MODULE_SYMBOL}`];
+        if (resolved && linkConstructor(resolved, node)) return;
         for (const target of targets) if (target !== owner) addEdge(owner, target, used, "proven", Node.isPropertyAccessExpression(node) ? node.getNameNode() : id, file, Node.isPropertyAccessExpression(node) ? node.getName() : detail);
         return;
       }
       const top = topLevelNameForIdentifier(info, id);
-      if (top && top !== ownerName) {
+      if (top && top !== ownerName && !linkConstructor(`${file}#${top}`, id)) {
         const usage = classifyUsage(id);
         const precise = usage ? narrow(`${file}#${top}`, id) : null;
         if (usage && precise) for (const target of precise) if (target !== owner) addEdge(owner, target, usage, "proven", id, file);
         if (usage && !precise) addEdge(owner, `${file}#${top}`, usage, "proven", id, file);
       }
+    }
+
+    /**
+     * `new Reader(db).all()`, or a local `reader` the code only ever uses as `reader.something`:
+     * building it runs the constructor, and each method is linked where it is called.
+     */
+    function linkConstructor(symbol: string, id: Node): boolean {
+      const made = id.getParent();
+      if (!classById.has(symbol) || !made || !Node.isNewExpression(made) || made.getExpression() !== id) return false;
+      let outer: Node = made;
+      while (outer.getParent() && (Node.isParenthesizedExpression(outer.getParentOrThrow()) || Node.isAsExpression(outer.getParentOrThrow()))) outer = outer.getParentOrThrow();
+      const parent = outer.getParent();
+      const direct = parent !== undefined && Node.isPropertyAccessExpression(parent) && parent.getExpression() === outer;
+      if (!direct) {
+        const name = parent && Node.isVariableDeclaration(parent) ? parent.getNameNode() : undefined;
+        const body = parent?.getFirstAncestor((ancestor) => Node.isArrowFunction(ancestor) || Node.isFunctionDeclaration(ancestor) || Node.isFunctionExpression(ancestor) || Node.isMethodDeclaration(ancestor));
+        if (!name || !Node.isIdentifier(name) || !body) return false;
+        const followed = body.getDescendantsOfKind(SyntaxKind.Identifier).every((other) => {
+          if (other === name || other.getText() !== name.getText()) return true;
+          const use = other.getParent();
+          return use !== undefined && Node.isPropertyAccessExpression(use);
+        });
+        if (!followed) return false;
+      }
+      const builder = lineage(symbol).find((item) => item.info.symbols.has(`${item.name}.constructor`));
+      if (builder) addEdge(owner, `${builder.id}.constructor`, "instantiates", "proven", id, file, nameOf(symbol));
+      // A class that extends a library one may reach it from its parent's own methods.
+      const base = packageBase(symbol);
+      if (base) usePackage(base.pkg, owner, id, file, base.name, nameOf(symbol));
+      return true;
     }
 
     function handlePropertyAccess(access: import("ts-morph").PropertyAccessExpression) {
@@ -1346,7 +1393,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
           const next = parent.getParent();
           if (name === "createQueryBuilder" && next && Node.isPropertyAccessExpression(next) && ["delete", "update", "insert", "softDelete"].includes(next.getName())) operation = next.getName();
           const kind = ormOperation(held.flavour, operation);
-          if (kind === "read" || kind === "write") addEdge(owner, held.model.id, kind === "read" ? "reads-model" : "writes-model", "proven", access, file, name);
+          if (kind === "read" || kind === "write") addEdge(owner, held.model.id, kind === "read" ? "reads-model" : "writes-model", "proven", access.getNameNode(), file, name);
           if (kind === "read" || kind === "write" || kind === "inert") return;
           const holder = instanceClass(info, object);
           if (!holder || !memberTargets(holder, name)) addUnknown(file, owner, access, "dynamic-model-access", `${held.model.name}.${name}`);
@@ -1355,19 +1402,19 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
           const made = local && Node.isVariableDeclaration(local) ? unwrapped(local.getInitializer()) : undefined;
           const symbol = made && Node.isNewExpression(made) ? resolveValue(info, made.getExpression()) : null;
           const model = symbol ? modelsBySymbol.get(symbol) : undefined;
-          if (model) addEdge(owner, model.model.id, "writes-model", "proven", access, file, name);
+          if (model) addEdge(owner, model.model.id, "writes-model", "proven", access.getNameNode(), file, name);
         }
       }
       if (classById.size === 0) return;
       if (Node.isThisExpression(object)) {
         const self = enclosingClass(object, info);
         const home = self ? lineage(self.id).find((item) => item.members.has(name)) : undefined;
-        if (home && `${home.id}.${name}` !== owner) addEdge(owner, `${home.id}.${name}`, asKind(access), "proven", access, file, name);
+        if (home && `${home.id}.${name}` !== owner) addEdge(owner, `${home.id}.${name}`, asKind(access), "proven", access.getNameNode(), file, name);
         return;
       }
       // Top-level names are narrowed where the identifier itself is read.
       const isProperty = Node.isPropertyAccessExpression(object) && Node.isThisExpression(object.getExpression());
-      if (!isProperty && !(Node.isIdentifier(object) && !resolveValue(info, object))) return;
+      if (!isProperty && !Node.isNewExpression(object) && !(Node.isIdentifier(object) && !resolveValue(info, object))) return;
       const self = isProperty ? enclosingClass(object, info) : null;
       const held = self && Node.isPropertyAccessExpression(object) ? lineage(self.id).map((item) => classProperty(item, object.getName())).find((item) => item !== null) : undefined;
       const token = held?.injected?.argument && self ? (resolveValue(self.info, held.injected.argument) ?? `token:${constString(self.info, held.injected.argument) ?? ""}`) : null;
@@ -1376,19 +1423,19 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       if (holder) {
         const targets = memberTargets(holder, name);
         if (targets?.several) {
-          for (const id of targets.ids) addEdge(owner, id, asKind(access), "unknown", access, file, name);
+          for (const id of targets.ids) addEdge(owner, id, asKind(access), "unknown", access.getNameNode(), file, name);
           addUnknown(file, owner, access, "injected-dependency", `${holder.name} has several implementations, and which one runs is decided at startup`);
         } else if (targets) {
-          for (const id of targets.ids) addEdge(owner, id, asKind(access), "proven", access, file, name);
+          for (const id of targets.ids) addEdge(owner, id, asKind(access), "proven", access.getNameNode(), file, name);
         } else if (isCall) {
           const base = packageBase(holder.id);
           if (holder.node.getInstanceMethod(name)) addUnknown(file, owner, access, "injected-dependency", `No class that provides ${holder.name} was found`);
-          else if (base) usePackage(base.pkg, owner, access, file, base.name);
+          else if (base) usePackage(base.pkg, owner, access.getNameNode(), file, base.name, name);
           addEdge(owner, holder.id, "references", "proven", access, file);
         }
         return;
       }
-      if (held?.type?.kind === "package") usePackage(held.type.pkg, owner, access, file, held.type.name);
+      if (held?.type?.kind === "package") usePackage(held.type.pkg, owner, access.getNameNode(), file, held.type.name, name);
       else if (isCall && (held?.type?.kind === "unresolved" || (held?.injected && held.type === null))) {
         // Built-in types such as Map have no declaration here, so only the project's own interfaces are reported.
         const declared = held.type?.kind === "unresolved" ? isProjectType(self as ClassInfo, held.type.name) : true;

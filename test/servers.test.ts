@@ -16,7 +16,7 @@ describe("Express", () => {
   const flow = reader(graph);
 
   it("builds each address from the routers it is mounted on", () => {
-    expect(graph.flows.map((item) => item.id).sort()).toEqual(["GET /account/open", "GET /account/profile", "GET /admin/ping", "GET /health", "GET /lonely", "GET /users", "GET /users/:id/label", "POST /users"]);
+    expect(graph.flows.map((item) => item.id).sort()).toEqual(["GET /account/open", "GET /account/profile", "GET /admin/ping", "GET /health", "GET /lonely", "GET /reports/count", "GET /reports/rows", "GET /reports/whole", "GET /users", "GET /users/:id/label", "POST /users"]);
   });
   it("traces CommonJS modules export by export, through a barrel", () => {
     expect(flow("GET /users").touches.models).toEqual([{ name: "User", ops: ["find"] }]);
@@ -38,6 +38,12 @@ describe("Express", () => {
   it("says when an address is incomplete or could not be read", () => {
     expect(graph.routes.find((route) => route.url === "/lonely")?.prefixUnknown).toBe(true);
     expect(graph.project.limits.some((limit) => limit.startsWith("1 route(s) with an address computed at runtime"))).toBe(true);
+  });
+  it("reads one method of a class built in place or in a local variable", () => {
+    expect(flow("GET /reports/count").touches.services).toEqual([]);
+    expect(flow("GET /reports/count").databaseFreeConfirmed).toBe(true);
+    expect(flow("GET /reports/rows").touches.services).toEqual(["PostgreSQL (pg)"]);
+    expect(flow("GET /reports/whole").touches.services).toEqual(["PostgreSQL (pg)"]);
   });
   it("does not take app.get(name) for a route", () => {
     expect(graph.routes.some((route) => route.url === "/name")).toBe(false);

@@ -62,6 +62,8 @@ export function classifyFile(path: string, appDir: string | null, pagesDir: stri
     return path.startsWith(`${pagesDir}/api/`) ? "route" : "page";
   }
   if (/^(src\/)?(middleware|proxy)\.[jt]s$/.test(path)) return "middleware";
+  // Where Vite and Create React App start. `index.html` names it, not another file.
+  if (!appDir && !pagesDir && /(^|\/)src\/(main|index)\.[jt]sx$/.test(path)) return "special";
   if (/^(src\/)?instrumentation(-client)?\.[jt]s$/.test(path)) return "special";
   if (/^(vitest|jest)[\w.-]*setup[\w.-]*\.[cm]?[jt]sx?$/.test(name)) return "config";
   if (/(^|\/)[\w.-]+\.config\.[cm]?[jt]s$/.test(path) || /^\.?[\w-]+rc\.[cm]?js$/.test(name)) return "config";

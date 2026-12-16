@@ -44,6 +44,8 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
+    "@lezer/common": "^1.5.7",
+    "@lezer/python": "^1.1.22",
     "ignore": "^7.0.0",
     "ts-morph": "^28.0.0"
   },

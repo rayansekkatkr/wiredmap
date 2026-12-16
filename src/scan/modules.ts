@@ -48,7 +48,7 @@ function backendCandidate(path: string, kind: FileKind, features: Map<string, st
   if (named) return { key: named, label: named, basis: "filename" };
   const own = parts.find((folder) => !LAYER_FOLDERS.has(folder.toLowerCase()));
   if (own && parts.length > 1) return { key: own, label: own, basis: "folder" };
-  if (parts.length === 0 || /^(main|app|server|index|__init__|api)$/.test(file) || (parts.length === 1 && LAYER_FOLDERS.has(parts[0] as string) && /^(src|app|server|backend)$/.test(parts[0] as string))) return { key: "app-setup", label: "App setup", basis: "folder" };
+  if (parts.length === 0 || /^(main|app|server|index|__init__|api)$/.test(file) || /^(src|app|server|backend)$/.test(parts.at(-1) as string)) return { key: "app-setup", label: "App setup", basis: "folder" };
   const folder = parts.at(-1) as string;
   return kind === "route" ? { key: "api", label: "Other routes", basis: "folder" } : { key: folder, label: folder, basis: "folder" };
 }

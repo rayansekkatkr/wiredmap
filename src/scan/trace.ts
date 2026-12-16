@@ -1,5 +1,7 @@
 import type { AroundRef, Edge, EdgeKind, Evidence, Facts, FileNode, Flow, FlowLink, FlowStep, ModelNode, RouteNode, ServiceNode, SymbolNode, UnknownNote } from "../types.js";
-import { MODULE_SYMBOL } from "./analyze.js";
+
+/** Holds code that runs when a file is imported. */
+export const MODULE_SYMBOL = "<module>";
 
 const TRAVERSED: ReadonlySet<EdgeKind> = new Set(["calls", "renders", "references", "instantiates", "dynamic-import", "side-effect-import", "reexports"]);
 const TERMINAL: ReadonlySet<EdgeKind> = new Set(["reads-model", "writes-model", "raw-sql", "uses-service", "uses-validation", "fetches-external"]);

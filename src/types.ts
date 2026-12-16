@@ -165,6 +165,7 @@ export type UnknownReason =
   | "unknown-model"
   | "client-passed"
   | "injected-dependency"
+  | "unreadable-code"
   | "raw-sql"
   | "dynamic-navigation"
   | "unsupported-router"

@@ -5,13 +5,17 @@ import { join, relative, sep } from "node:path";
 import ignore from "ignore";
 
 export const CODE_EXTENSIONS = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
-const ALWAYS_IGNORED_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", "out", "coverage", ".turbo", ".vercel"]);
+const ALWAYS_IGNORED_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", "out", "coverage", ".turbo", ".vercel", "venv", ".venv", "__pycache__", "site-packages", ".tox", ".mypy_cache"]);
 /** Secrets and generated output never reach the parser, even when committed by mistake. */
 const NEVER_READ = /(^|\/)\.env(\.|$)|\.(pem|key|p12|pfx)$|(^|\/)(id_rsa|id_ed25519)$/;
 
 export interface DiscoveredFiles {
+  /** JavaScript and TypeScript. */
   code: string[];
+  python: string[];
   prismaSchemas: string[];
+  /** Interface files in a format that is not read, such as `.vue`. They may use code that then looks unused. */
+  unreadInterfaces: number;
   ignoredCount: number;
 }
 
@@ -72,22 +76,27 @@ function walk(root: string): string[] {
 export function discoverFiles(root: string): DiscoveredFiles {
   const all = gitFiles(root) ?? walk(root);
   const code: string[] = [];
+  const python: string[] = [];
   const prismaSchemas: string[] = [];
   let ignoredCount = 0;
+  let unreadInterfaces = 0;
   for (const path of all) {
+    if (/\.(vue|svelte|astro)$/.test(path)) unreadInterfaces++;
     const inIgnoredDir = path.split("/").slice(0, -1).some((segment) => ALWAYS_IGNORED_DIRS.has(segment));
     if (inIgnoredDir || NEVER_READ.test(path)) {
       ignoredCount++;
     } else if (CODE_EXTENSIONS.test(path) && !path.endsWith(".d.ts")) {
       if (isRegularFile(join(root, path))) code.push(path);
       else ignoredCount++;
+    } else if (path.endsWith(".py") && isRegularFile(join(root, path))) {
+      python.push(path);
     } else if (path.endsWith(".prisma") && isRegularFile(join(root, path))) {
       prismaSchemas.push(path);
     } else {
       ignoredCount++;
     }
   }
-  return { code: code.sort(), prismaSchemas: prismaSchemas.sort(), ignoredCount };
+  return { code: code.sort(), python: python.sort(), prismaSchemas: prismaSchemas.sort(), unreadInterfaces, ignoredCount };
 }
 
 export function hashContent(text: string): string {

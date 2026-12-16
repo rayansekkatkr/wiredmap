@@ -12,6 +12,7 @@ const mounts = [{ path: "/users", router: require("./routes/users") }];
 mounts.forEach((mount) => app.use(mount.path, mount.router));
 
 app.use("/account", new AccountRoutes().router);
+app.use("/reports", require("./routes/reports"));
 require("./routes/admin")(app);
 
 app.get("/health", (req, res) => res.send(app.get("name")));

@@ -2,10 +2,11 @@ import { readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { version } from "../../package.json";
 import { SCHEMA_VERSION, type Edge, type FileNode, type Framework, type Graph, type ModelNode, type Reach } from "../types.js";
-import { analyzeProject } from "./analyze.js";
+import { analyzeProject, type AnalysisResult } from "./analyze.js";
 import { discoverFiles, gitInfo, hashContent, packageDependencies } from "./files.js";
 import { buildModules, layerFor } from "./modules.js";
 import { classifyFile, findAppDir, findNestedApps, findPagesDir, usesNext } from "./next.js";
+import { analyzePython, classifyPython, type PythonAnalysis } from "./python.js";
 import { generatedClientDirs, isInside, parsePrismaSchema } from "./prismaSchema.js";
 import { buildAdjacency, buildFlows, computeFacts, reachableFrom } from "./trace.js";
 
@@ -23,6 +24,24 @@ export interface ScanResult {
   importGraph: Map<string, Set<string>>;
 }
 
+/** Adds what the Python reader found, so that the rest of the scan sees one project. */
+function mergePython(analysis: AnalysisResult, python: PythonAnalysis): AnalysisResult {
+  const services = new Map([...analysis.services, ...python.services].map((service) => [service.id, service]));
+  return {
+    ...analysis,
+    edges: [...analysis.edges, ...python.edges],
+    unknowns: [...analysis.unknowns, ...python.unknowns],
+    symbols: [...analysis.symbols, ...python.symbols],
+    services: [...services.values()],
+    importGraph: new Map([...analysis.importGraph, ...python.importGraph]),
+    exportsByFile: new Map([...analysis.exportsByFile, ...python.exportsByFile]),
+    models: [...analysis.models, ...python.models],
+    startupFiles: new Set([...analysis.startupFiles, ...python.startupFiles]),
+    backgroundEntries: [...analysis.backgroundEntries, ...python.backgroundEntries],
+    limits: [...analysis.limits, ...python.limits],
+  };
+}
+
 export function scanProject(rootInput: string): ScanResult {
   const startedAt = Date.now();
   const root = resolve(rootInput);
@@ -37,7 +56,9 @@ export function scanProject(rootInput: string): ScanResult {
   const dependencies = packageDependencies(root);
   const appDir = findAppDir(discovered.code);
   const pagesDir = usesNext(discovered.code, dependencies.all) ? findPagesDir(discovered.code) : null;
-  const analysis = analyzeProject(root, discovered.code, models, { appDir, pagesDir, otherRoutes: [], generatedClients, workspacePackages: dependencies.workspace });
+  const python = analyzePython(root, discovered.python);
+  const analysis = mergePython(analyzeProject(root, discovered.code, models, { appDir, pagesDir, otherRoutes: python.routes, generatedClients, workspacePackages: dependencies.workspace }), python);
+  const allCode = [...discovered.code, ...discovered.python];
 
   // Framework conventions are links too: a layout wraps the pages under it.
   const edges: Edge[] = [...analysis.edges];
@@ -57,8 +78,9 @@ export function scanProject(rootInput: string): ScanResult {
   const routeFiles = new Set(analysis.routes.flatMap((route) => route.handlers.map((handler) => handler.file)));
   const modelFiles = new Set(analysis.models.map((model) => model.file));
   const kinds = new Map(
-    discovered.code.map((path) => {
-      const kind = classifyFile(path, appDir, pagesDir);
+    allCode.map((path) => {
+      const kind = path.endsWith(".py") ? classifyPython(path) : classifyFile(path, appDir, pagesDir);
+      if (python.scriptFiles.has(path) && kind === "logic" && !analysis.startupFiles.has(path) && ![...python.importGraph.values()].some((targets) => targets.has(path))) return [path, "tooling" as const];
       if (isBackend && kind !== "test" && /(^|\/)(migrations?|seeds?|seeders|alembic)\//.test(path)) return [path, "tooling" as const];
       return [path, kind === "logic" && routeFiles.has(path) ? ("route" as const) : kind];
     })
@@ -92,8 +114,14 @@ export function scanProject(rootInput: string): ScanResult {
     }
   }
 
+  // Python loads `__init__.py` whenever it loads something from that folder.
+  for (const path of python.packageFiles) {
+    const folder = path.slice(0, -"__init__.py".length);
+    if ([...reachedFiles].some((reached) => reached.startsWith(folder))) reachedFiles.add(path);
+  }
+
   const schemaFiles = discovered.prismaSchemas.map((path) => ({ path, kind: "schema" as const, layer: "data" as const }));
-  const codeForModules = discovered.code.map((path) => {
+  const codeForModules = allCode.map((path) => {
     const kind = kinds.get(path) ?? "other";
     return { path, kind, layer: layerFor(kind, path, analysis.clientFiles.has(path) || modelFiles.has(path), isBackend) };
   });
@@ -111,6 +139,7 @@ export function scanProject(rootInput: string): ScanResult {
     else if (kind === "config" || kind === "test" || kind === "tooling" || kind === "schema") reach = "not-applicable";
     else if (reachedFiles.has(path)) reach = "reachable";
     else if (importedBy.get(path)?.size) reach = "referenced";
+    else if (discovered.unreadInterfaces > 0 && !path.endsWith(".py")) reach = "not-applicable";
     else reach = "none";
     const segments = path.split("/");
     const tags = segments.filter((segment) => segment.startsWith("(") && segment.endsWith(")")).map((segment) => segment.slice(1, -1));
@@ -136,6 +165,9 @@ export function scanProject(rootInput: string): ScanResult {
     const nested = findNestedApps(discovered.code);
     limits.unshift(`No page or API route was found, so this scan has no entry points.${nested.length > 0 ? ` Scan one of these folders instead: ${nested.join(", ")}.` : ""}`);
   }
+  if (discovered.unreadInterfaces > 0) limits.unshift(`${discovered.unreadInterfaces} .vue, .svelte or .astro file(s) are not read. JavaScript files that only they use are not reported as unreferenced.`);
+  const nestedApps = appDir || pagesDir || analysis.routes.length === 0 ? [] : findNestedApps(discovered.code);
+  if (nestedApps.length > 0) limits.unshift(`The pages of the Next.js app in ${nestedApps.join(", ")} are not read from here. Scan that folder on its own to see them.`);
   if (analysis.unsupportedRouteFiles.length > 0) limits.unshift(`${analysis.unsupportedRouteFiles.length} parallel or intercepting route file(s) are not analysed.`);
 
   const { commit, repoUrl, changedFiles } = gitInfo(root);
@@ -153,7 +185,7 @@ export function scanProject(rootInput: string): ScanResult {
         limits,
       },
       stats: {
-        filesAnalysed: discovered.code.length + discovered.prismaSchemas.length,
+        filesAnalysed: allCode.length + discovered.prismaSchemas.length,
         filesIgnored: discovered.ignoredCount,
         loc: totalLoc,
         edgesProven: edges.filter((edge) => edge.state === "proven").length,

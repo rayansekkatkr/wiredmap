@@ -53,11 +53,55 @@ const SERVICES: { match: RegExp; label: string; category: ServiceCategory; only?
   { match: /^twilio$/, label: "Twilio", category: "messaging" },
 ];
 
+/** The same idea for Python, where the import name can differ from the package name. */
+const PYTHON_SERVICES: typeof SERVICES = [
+  // `Column` and `select` describe tables and queries. Only these reach the database.
+  { match: /^(sqlalchemy|sqlmodel)(\.|$)/, label: "SQLAlchemy", category: "database", only: /^(create_engine|create_async_engine|engine_from_config|Engine|AsyncEngine|Connection|AsyncConnection|Session|AsyncSession|sessionmaker|async_sessionmaker|scoped_session|async_scoped_session)$/ },
+  { match: /^(psycopg|psycopg2|asyncpg|aiopg)(\.|$)/, label: "PostgreSQL", category: "database" },
+  { match: /^(pymysql|aiomysql|MySQLdb|mysql)(\.|$)/, label: "MySQL", category: "database" },
+  { match: /^(sqlite3|aiosqlite)(\.|$)/, label: "SQLite", category: "database" },
+  { match: /^(pymongo|motor|beanie|odmantic|mongoengine)(\.|$)/, label: "MongoDB", category: "database" },
+  { match: /^(redis|aioredis)(\.|$)/, label: "Redis", category: "database" },
+  { match: /^aiosql(\.|$)/, label: "SQL files (aiosql)", category: "database" },
+  { match: /^databases(\.|$)/, label: "SQL (databases)", category: "database" },
+  { match: /^peewee(\.|$)/, label: "Peewee", category: "database" },
+  { match: /^tortoise(\.|$)/, label: "Tortoise ORM", category: "database" },
+  { match: /^ormar(\.|$)/, label: "ormar", category: "database" },
+  { match: /^pony(\.|$)/, label: "Pony ORM", category: "database" },
+  { match: /^duckdb(\.|$)/, label: "DuckDB", category: "database" },
+  { match: /^clickhouse_connect(\.|$)/, label: "ClickHouse", category: "database" },
+  { match: /^cassandra(\.|$)/, label: "Cassandra", category: "database" },
+  { match: /^neo4j(\.|$)/, label: "Neo4j", category: "database" },
+  { match: /^(supabase)(\.|$)/, label: "Supabase", category: "database" },
+  { match: /^(firebase_admin)(\.|$)/, label: "Firebase", category: "database" },
+  { match: /^(elasticsearch|opensearchpy|qdrant_client|pinecone|chromadb|weaviate)(\.|$)/, label: "Search database", category: "database" },
+  { match: /^stripe(\.|$)/, label: "Stripe", category: "payments" },
+  { match: /^openai(\.|$)/, label: "OpenAI", category: "ai" },
+  { match: /^anthropic(\.|$)/, label: "Anthropic", category: "ai" },
+  { match: /^mistralai(\.|$)/, label: "Mistral", category: "ai" },
+  { match: /^google\.(genai|generativeai)(\.|$)/, label: "Google Gemini", category: "ai" },
+  { match: /^resend(\.|$)/, label: "Resend", category: "email" },
+  { match: /^sendgrid(\.|$)/, label: "SendGrid", category: "email" },
+  { match: /^(smtplib|aiosmtplib|emails|fastapi_mail)(\.|$)/, label: "Email (SMTP)", category: "email" },
+  { match: /^(boto3|aioboto3|botocore)(\.|$)/, label: "AWS", category: "storage" },
+  { match: /^google\.cloud\.storage(\.|$)/, label: "Google Cloud Storage", category: "storage" },
+  { match: /^sentry_sdk(\.|$)/, label: "Sentry", category: "monitoring" },
+  { match: /^posthog(\.|$)/, label: "PostHog", category: "analytics" },
+  { match: /^twilio(\.|$)/, label: "Twilio", category: "messaging" },
+  { match: /^slack_sdk(\.|$)/, label: "Slack", category: "messaging" },
+  { match: /^(celery|aio_pika|pika|kafka|aiokafka)(\.|$)/, label: "Message queue", category: "messaging" },
+];
+
 const VALIDATION = /^(zod|yup|joi|valibot|superstruct|class-validator|express-validator|ajv)(\/|$)/;
 
 /** `name` is what the code imports from the package, when that matters. */
 export function serviceFor(pkg: string, name?: string): { id: string; label: string; category: ServiceCategory } | null {
   const hit = SERVICES.find((service) => service.match.test(pkg) && (!service.only || name === undefined || service.only.test(name)));
+  return hit ? { id: `service:${hit.label}`, label: hit.label, category: hit.category } : null;
+}
+
+export function pythonServiceFor(pkg: string, name?: string): { id: string; label: string; category: ServiceCategory } | null {
+  const hit = PYTHON_SERVICES.find((service) => service.match.test(pkg) && (!service.only || name === undefined || service.only.test(name)));
   return hit ? { id: `service:${hit.label}`, label: hit.label, category: hit.category } : null;
 }
 

@@ -9,8 +9,9 @@
  * With a truth file, it also computes precision and recall against hand-written expectations.
  * Exits non-zero below the thresholds, so CI fails when accuracy regresses.
  */
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { ts } from "ts-morph";
 import { delegateName } from "../src/scan/prismaSchema";
 import { scanProject } from "../src/scan/index";
@@ -30,15 +31,39 @@ function ratio(hit: number, total: number): number {
 }
 const percent = (value: number) => `${(value * 100).toFixed(1)}%`;
 
+/** The same check for Python, against CPython's own parser. Skipped when Python is not installed. */
+function pythonCrossCheck(root: string, importGraph: Map<string, Set<string>>) {
+  let output: string;
+  try {
+    output = execFileSync("python3", ["-I", join(import.meta.dirname, "python_imports.py"), root], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  } catch {
+    return null;
+  }
+  const { edges, unreadable } = JSON.parse(output) as { edges: [string, string][]; unreadable: string[] };
+  const skipped = new Set(unreadable);
+  const independent = new Set(edges.map(([from, to]) => `${from}>${to}`));
+  const scanned = new Set([...importGraph].filter(([from]) => from.endsWith(".py") && !skipped.has(from)).flatMap(([from, targets]) => [...targets].map((to) => `${from}>${to}`)));
+  const agreed = [...scanned].filter((edge) => independent.has(edge)).length;
+  return { scanned: scanned.size, independent: independent.size, recall: ratio(agreed, independent.size), precision: ratio(agreed, scanned.size), missed: [...independent].filter((edge) => !scanned.has(edge)), extra: [...scanned].filter((edge) => !independent.has(edge)) };
+}
+
 function importCrossCheck(root: string, graph: Graph, importGraph: Map<string, Set<string>>) {
-  const configPath = join(root, "tsconfig.json");
-  const parsed = existsSync(configPath) ? ts.readConfigFile(configPath, ts.sys.readFile).config?.compilerOptions : undefined;
-  const options: ts.CompilerOptions = { moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext, allowJs: true, jsx: ts.JsxEmit.Preserve, paths: parsed?.paths, baseUrl: parsed?.paths ? root : undefined };
+  // Aliases come from the nearest tsconfig.json that defines some.
+  const optionsOf = (path: string): ts.CompilerOptions => {
+    const options: ts.CompilerOptions = { moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext, allowJs: true, jsx: ts.JsxEmit.Preserve };
+    for (let folder = dirname(path); ; folder = dirname(folder)) {
+      const configPath = join(root, folder, "tsconfig.json");
+      const paths = existsSync(configPath) ? ts.readConfigFile(configPath, ts.sys.readFile).config?.compilerOptions?.paths : undefined;
+      if (paths) return { ...options, paths, baseUrl: join(root, folder) };
+      if (folder === ".") return options;
+    }
+  };
   const known = new Set(graph.files.map((file) => file.path));
   const independent = new Set<string>();
   for (const file of graph.files) {
-    if (file.path.endsWith(".prisma")) continue;
+    if (/\.(prisma|py)$/.test(file.path)) continue;
     const text = readFileSync(join(root, file.path), "utf8");
+    const options = optionsOf(file.path);
     for (const reference of ts.preProcessFile(text, true, true).importedFiles) {
       const resolved = ts.resolveModuleName(reference.fileName, join(root, file.path), options, ts.sys).resolvedModule;
       if (!resolved) continue;
@@ -49,7 +74,7 @@ function importCrossCheck(root: string, graph: Graph, importGraph: Map<string, S
       if (runs) independent.add(`${file.path}>${runs}`);
     }
   }
-  const scanned = new Set([...importGraph].flatMap(([from, targets]) => [...targets].map((to) => `${from}>${to}`)));
+  const scanned = new Set([...importGraph].filter(([from]) => !from.endsWith(".py")).flatMap(([from, targets]) => [...targets].map((to) => `${from}>${to}`)));
   const agreed = [...scanned].filter((edge) => independent.has(edge)).length;
   return {
     scanned: scanned.size,
@@ -76,8 +101,9 @@ function evidenceCheck(root: string, graph: Graph) {
   for (const edge of graph.edges) {
     if (edge.state !== "proven" || edge.kind === "wrapped-by") continue;
     let name: string | undefined;
-    if (edge.kind === "reads-model" || edge.kind === "writes-model") name = delegateName(edge.to.slice(6));
-    else if (edge.kind === "reads-env") name = edge.to.slice(4);
+    const inPrisma = graph.models.find((model) => model.id === edge.to)?.file.endsWith(".prisma");
+    if (edge.kind === "reads-model" || edge.kind === "writes-model") name = inPrisma ? delegateName(edge.to.slice(6)) : edge.detail;
+    else if (edge.kind === "reads-env") name = edge.detail ?? edge.to.slice(4);
     else if (edge.kind === "raw-sql") name = edge.detail;
     else if (edge.kind === "fetches-external") name = edge.to.slice(9);
     else if (edge.kind === "dynamic-import") name = lineOf(edge.evidence.file, edge.evidence.line).includes("require") ? "require" : "import";
@@ -150,6 +176,17 @@ function main(): number {
   for (const edge of imports.missed.slice(0, 15)) console.log(`  missed: ${edge}`);
   for (const edge of imports.extra.slice(0, 15)) console.log(`  extra: ${edge}`);
   if (imports.recall < 0.98 || imports.precision < 0.98) failed = true;
+  if (graph.files.some((file) => file.path.endsWith(".py"))) {
+    const python = pythonCrossCheck(root, importGraph);
+    if (!python) console.log("\nPython imports not checked: python3 is not available");
+    else {
+      console.log(`\nPython import cross-check against CPython: ${python.scanned} scanned, ${python.independent} independent`);
+      console.log(`  recall ${percent(python.recall)}, precision ${percent(python.precision)}`);
+      for (const edge of python.missed.slice(0, 15)) console.log(`  missed: ${edge}`);
+      for (const edge of python.extra.slice(0, 15)) console.log(`  extra: ${edge}`);
+      if (python.recall < 0.98 || python.precision < 0.98) failed = true;
+    }
+  }
 
   const evidence = evidenceCheck(root, graph);
   console.log(`\nEvidence check: ${evidence.checked} proven links, ${evidence.failures.length} whose cited line lacks the claimed name`);
