@@ -2,7 +2,7 @@ import type { FileKind, RouteNode } from "../types.js";
 
 const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 const METADATA_FILES = /^(sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image)\.(ts|tsx|js|jsx)$/;
-const SPECIAL_FILES = /^(not-found|error|global-error|loading|template|default|forbidden|unauthorized)\.(ts|tsx|js|jsx)$/;
+const SPECIAL_FILES = /^(not-found|global-not-found|error|global-error|loading|template|default|forbidden|unauthorized)\.(ts|tsx|js|jsx)$/;
 const PAGE_ENTRY_EXPORTS = ["default", "generateMetadata", "generateStaticParams", "generateViewport"];
 
 export function findAppDir(files: string[]): string | null {
@@ -42,11 +42,13 @@ export function classifyFile(path: string, appDir: string | null): FileKind {
   if (appDir && path.startsWith(`${appDir}/`)) {
     if (/^page\.[jt]sx?$/.test(name)) return "page";
     if (/^layout\.[jt]sx?$/.test(name)) return "layout";
-    if (/^route\.[jt]s$/.test(name)) return "route";
+    if (/^route\.[jt]sx?$/.test(name)) return "route";
     if (METADATA_FILES.test(name)) return "metadata";
     if (SPECIAL_FILES.test(name)) return "special";
   }
   if (/^(src\/)?(middleware|proxy)\.[jt]s$/.test(path)) return "middleware";
+  if (/^(src\/)?instrumentation(-client)?\.[jt]s$/.test(path)) return "special";
+  if (/^(vitest|jest)[\w.-]*setup[\w.-]*\.[cm]?[jt]sx?$/.test(name)) return "config";
   if (/(^|\/)[\w.-]+\.config\.[cm]?[jt]s$/.test(path) || /^\.?[\w-]+rc\.[cm]?js$/.test(name)) return "config";
   if (/^(scripts?|tools?|bin)\//.test(path) || /^prisma\/seed\./.test(path)) return "tooling";
   if (/^(src\/)?lib\//.test(path)) return "logic";
@@ -117,6 +119,31 @@ export function buildRoutes(
     }
   }
   return { routes: routes.sort((a, b) => a.url.localeCompare(b.url)), unsupported };
+}
+
+/** 0 for a fixed segment, then `[x]`, `[...x]` and `[[...x]]`, in the order Next.js tries them. */
+function segmentRank(segment: string | undefined): number {
+  if (segment === undefined) return 0;
+  if (segment.startsWith("[[...")) return 3;
+  if (segment.startsWith("[...")) return 2;
+  return segment.startsWith("[") ? 1 : 0;
+}
+
+/** Sorts routes that match the same path so that the one Next.js serves comes first. */
+export function compareSpecificity(a: string, b: string): number {
+  const left = a.split("/");
+  const right = b.split("/");
+  for (let index = 0; index < Math.max(left.length, right.length); index++) {
+    const difference = segmentRank(left[index]) - segmentRank(right[index]);
+    if (difference !== 0) return difference;
+  }
+  return 0;
+}
+
+/** Next.js apps below the scanned folder, for someone who scans the root of a monorepo. */
+export function findNestedApps(files: string[]): string[] {
+  const roots = files.map((file) => file.match(/^(.+?)\/(?:src\/)?app\/(?:.+\/)?(?:page|layout)\.[jt]sx?$/)?.[1]).filter((root) => root !== undefined);
+  return [...new Set(roots)].filter((root) => root !== "src").sort();
 }
 
 /** Compiles `/blog/[slug]` into a matcher for concrete paths such as `/blog/hello`. */

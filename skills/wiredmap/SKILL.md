@@ -15,7 +15,7 @@ Create a local, interactive map of the project. The scanner supplies every link 
    npx -y @rayansekkat/wiredmap scan .
    ```
 
-   This reads the project without running its code, and writes to `.wiredmap/`. If the project is not a Next.js App Router app, say so: the map will have no routes.
+   This reads the project without running its code, and writes to `.wiredmap/`. If the project is not a Next.js App Router app, say so: the map will have no routes. If the scan names app folders inside a monorepo, run it again on the one the person means.
 
 2. Read `.wiredmap/explain-todo.json`. It lists only what has no up-to-date explanation.
 
@@ -28,12 +28,12 @@ Create a local, interactive map of the project. The scanner supplies every link 
      "generatedBy": "your model name",
      "overview": "Two or three sentences on what this app does for its users.",
      "files": { "lib/email/resend.ts": { "hash": "copy from the todo", "summary": "..." } },
-     "modules": { "module:email": { "summary": "..." } },
-     "flows": { "POST /api/contact": { "summary": "..." } }
+     "modules": { "module:email": { "hash": "copy from the todo", "summary": "..." } },
+     "flows": { "POST /api/contact": { "hash": "copy from the todo", "summary": "..." } }
    }
    ```
 
-   Keep entries that are already there. Copy each `hash` exactly from the todo: it ties the text to that version of the file, and the text is dropped when the file changes.
+   Keep entries that are already there. Copy each `hash` exactly from the todo: it ties the text to that version of the code, and the text is dropped when the code changes or when the hash is missing.
 
 4. Build the page:
 
@@ -41,7 +41,7 @@ Create a local, interactive map of the project. The scanner supplies every link 
    npx -y @rayansekkat/wiredmap render .
    ```
 
-   If it reports problems, fix `explanations.json` and run it again.
+   If it reports problems or dropped explanations, fix `explanations.json` and run it again.
 
 5. Tell the person where `.wiredmap/map.html` is, then pass on the "Worth checking" list that `render` prints.
 

@@ -1,19 +1,21 @@
 import { readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { version } from "../../package.json";
 import { SCHEMA_VERSION, type Edge, type FileNode, type Graph, type ModelNode, type Reach } from "../types.js";
 import { analyzeProject } from "./analyze.js";
-import { discoverFiles, gitInfo, hashContent } from "./files.js";
+import { discoverFiles, gitInfo, hashContent, workspacePackages } from "./files.js";
 import { buildModules, layerFor } from "./modules.js";
-import { classifyFile, findAppDir, findPagesDir } from "./next.js";
-import { parsePrismaSchema } from "./prismaSchema.js";
+import { classifyFile, findAppDir, findNestedApps, findPagesDir } from "./next.js";
+import { generatedClientDirs, isInside, parsePrismaSchema } from "./prismaSchema.js";
 import { buildAdjacency, buildFlows, computeFacts, reachableFrom } from "./trace.js";
 
-export const TOOL_VERSION = "0.1.0";
+export const TOOL_VERSION: string = version;
 
 const BASE_LIMITS = [
   "Only Next.js App Router routes are read as entry points.",
   "Links built at runtime (computed URLs, values passed through props or database content) stay unknown.",
-  "Prisma clients received as function parameters are not followed, so their queries are missed.",
+  "A Prisma client passed to other code is only followed into parameters typed as a Prisma client. Elsewhere it is noted as unknown.",
+  "Databases are recognised through Prisma and a fixed list of libraries. One reached through any other library is missed.",
   "SQL in raw queries is not parsed.",
 ];
 
@@ -26,8 +28,14 @@ export function scanProject(rootInput: string): ScanResult {
   const started = Date.now();
   const root = resolve(rootInput);
   const discovered = discoverFiles(root);
-  const models: ModelNode[] = discovered.prismaSchemas.flatMap((file) => parsePrismaSchema(file, readFileSync(join(root, file), "utf8")));
-  const analysis = analyzeProject(root, discovered.code, models);
+  const schemas = discovered.prismaSchemas.map((file) => ({ file, source: readFileSync(join(root, file), "utf8") }));
+  const models: ModelNode[] = schemas.flatMap(({ file, source }) => parsePrismaSchema(file, source));
+  const generatedClients = schemas.flatMap(({ file, source }) => generatedClientDirs(file, source));
+  // A committed generated client is not the app's own code.
+  const written = discovered.code.filter((path) => !isInside(path, generatedClients));
+  discovered.ignoredCount += discovered.code.length - written.length;
+  discovered.code = written;
+  const analysis = analyzeProject(root, discovered.code, models, { generatedClients, workspacePackages: workspacePackages(root) });
   const appDir = findAppDir(discovered.code);
   const pagesDir = findPagesDir(discovered.code);
 
@@ -108,15 +116,18 @@ export function scanProject(rootInput: string): ScanResult {
     });
   }
 
-  const flows = buildFlows(analysis.routes, edges, adjacency, symbolById, modelById, serviceById, analysis.unknowns);
+  const flows = buildFlows(analysis.routes, edges, adjacency, symbolById, modelById, serviceById, analysis.unknowns, analysis.symbolForExport);
   const facts = computeFacts(files, analysis.routes, models, edges, appReached);
 
   const limits = [...BASE_LIMITS];
-  if (!appDir) limits.unshift("No App Router directory was found, so this scan has no route entry points.");
+  if (!appDir) {
+    const nested = findNestedApps(discovered.code);
+    limits.unshift(`No App Router directory was found, so this scan has no route entry points.${nested.length > 0 ? ` Scan one of these folders instead: ${nested.join(", ")}.` : ""}`);
+  }
   if (pagesDir) limits.unshift(`A Pages Router directory (${pagesDir}/) exists and its routes are not analysed.`);
   if (analysis.unsupportedRouteFiles.length > 0) limits.unshift(`${analysis.unsupportedRouteFiles.length} parallel or intercepting route file(s) are not analysed.`);
 
-  const { commit, repoUrl } = gitInfo(root);
+  const { commit, repoUrl, changedFiles } = gitInfo(root);
   return {
     importGraph: analysis.importGraph,
     graph: {
@@ -126,6 +137,7 @@ export function scanProject(rootInput: string): ScanResult {
         name: repoUrl?.split("/").pop() ?? basename(root),
         commit,
         repoUrl,
+        changedFiles,
         framework: appDir ? "next-app-router" : "unknown",
         limits,
       },
