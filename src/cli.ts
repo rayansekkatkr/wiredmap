@@ -1,9 +1,12 @@
 #!/usr/bin/env node
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { totalmem } from "node:os";
 import { join, resolve } from "node:path";
 import { buildTodo, emptyExplanations, validateExplanations } from "./explain.js";
+import { packGraph, unpackGraph, type PackedGraph } from "./pack.js";
 import { loadViewerAssets, renderHtml } from "./render.js";
-import { scanProject, TOOL_VERSION } from "./scan/index.js";
+import { ProjectTooLarge, scanProject, TOOL_VERSION } from "./scan/index.js";
 import type { Explanations, Graph } from "./types.js";
 
 const USAGE = `wiredmap ${TOOL_VERSION}: an evidence-backed architecture map for Next.js, Express, NestJS and FastAPI projects.
@@ -62,10 +65,17 @@ function readExplanations(directory: string, language: string): unknown {
   return existsSync(file) ? readJson(file) : emptyExplanations(language);
 }
 
+/** One item per line: readable and easy to compare, without a line per field. */
+function writeLines(value: object): string {
+  const list = (items: unknown[]) => (items.length === 0 ? "[]" : `[\n${items.map((item) => JSON.stringify(item)).join(",\n")}\n]`);
+  const entry = ([key, item]: [string, unknown]): string => `${JSON.stringify(key)}: ${Array.isArray(item) ? list(item) : key === "flowItems" ? `{\n${Object.entries(item as object).map(entry).join(",\n")}\n}` : JSON.stringify(item)}`;
+  return `{\n${Object.entries(value).map(entry).join(",\n")}\n}\n`;
+}
+
 function runScan(options: Options): Graph {
   const { graph } = scanProject(options.path);
   mkdirSync(options.out, { recursive: true });
-  writeFileSync(join(options.out, "graph.json"), JSON.stringify(graph, null, 2));
+  writeFileSync(join(options.out, "graph.json"), writeLines(packGraph(graph)));
   const existing = validateExplanations(graph, readExplanations(options.out, options.language)).clean;
   const todo = buildTodo(graph, existing);
   writeFileSync(join(options.out, "explain-todo.json"), JSON.stringify(todo, null, 2));
@@ -83,11 +93,12 @@ function runRender(options: Options): boolean {
     console.error(`No scan found at ${graphFile}. Run "wiredmap scan" first.`);
     return false;
   }
-  const graph = readJson(graphFile) as Graph;
-  if (graph.tool?.version !== TOOL_VERSION) {
+  const packed = readJson(graphFile) as PackedGraph;
+  if (packed.tool?.version !== TOOL_VERSION) {
     console.error(`${graphFile} was written by another version of wiredmap. Run "wiredmap scan" again.`);
     return false;
   }
+  const graph = unpackGraph(packed);
   const report = validateExplanations(graph, readExplanations(options.out, options.language));
   if (report.errors.length > 0) {
     console.error(`explanations.json has ${report.errors.length} problem(s):`);
@@ -142,10 +153,20 @@ function main(): number {
   }
 }
 
+/** Node stops at about 4 GB by default, even on a computer with more. A large project starts again with the memory it needs. */
+function retryWithMemory(needed: number): number | null {
+  const room = totalmem() * 0.75;
+  if (process.env.WIREDMAP_RETRY || needed > room) return null;
+  const script = process.argv[1] as string;
+  const { status } = spawnSync(process.execPath, [`--max-old-space-size=${Math.floor(room / 2 ** 20)}`, script, ...process.argv.slice(2)], { stdio: "inherit", env: { ...process.env, WIREDMAP_RETRY: "1" } });
+  return status ?? 1;
+}
+
 try {
   process.exitCode = main();
 } catch (error) {
-  if (!(error instanceof InputError)) throw error;
-  console.error(error.message);
-  process.exitCode = 1;
+  if (!(error instanceof InputError) && !(error instanceof ProjectTooLarge)) throw error;
+  const retried = error instanceof ProjectTooLarge ? retryWithMemory(error.needed) : null;
+  if (retried === null) console.error(error.message);
+  process.exitCode = retried ?? 1;
 }

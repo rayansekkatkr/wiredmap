@@ -2,10 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { packGraph, unpackGraph } from "../src/pack";
 import { scanProject } from "../src/scan/index";
 import type { Graph } from "../src/types";
 
-/** Patterns found in projects by other authors that version 0.3.0 read wrongly. */
+/** Patterns found in projects by other authors that an earlier version read wrongly. */
 
 const dirs: string[] = [];
 afterAll(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -244,5 +245,174 @@ describe("tables", () => {
       "main.py": ["from fastapi import FastAPI, Depends", "from models import Item, Reader, Writer", "app = FastAPI()", "class Items:", "    def __init__(self, session: Reader | Writer):", "        self.session = session", "    def save(self):", "        self.session.add(Item())", "def items() -> Items:", "    return Items(None)", "@app.post('/items')", "def create(store: Items = Depends(items)):", "    store.save()"],
     });
     expect(flowOf(graph, "POST /items").touches.models).toEqual([{ name: "Item", ops: ["add"] }]);
+  });
+});
+
+describe("a Prisma client that is not a simple constant", () => {
+  const next = (files: Record<string, string | string[]>) =>
+    scanFiles({
+      "package.json": '{"dependencies":{"next":"15","@prisma/client":"6"}}',
+      "prisma/schema.prisma": "model Post {\n  id Int @id\n}\n",
+      ...files,
+    });
+  it("is followed when it is assigned inside an if", () => {
+    const graph = next({
+      "lib/db.ts": ["import { PrismaClient } from '@prisma/client';", "declare global { var cached: PrismaClient }", "let prisma: PrismaClient;", "if (process.env.NODE_ENV === 'production') {", "  prisma = new PrismaClient();", "} else {", "  if (!global.cached) global.cached = new PrismaClient();", "  prisma = global.cached;", "}", "export const db = prisma;"],
+      "app/api/posts/route.ts": ["import { db } from '../../../lib/db';", "export async function GET() { return Response.json(await db.post.findMany()); }"],
+    });
+    expect(flowOf(graph, "GET /api/posts").touches.models).toEqual([{ name: "Post", ops: ["findMany"] }]);
+  });
+  it("is followed without a declared type, and on the global object", () => {
+    const graph = next({
+      "lib/db.ts": ["import { PrismaClient } from '@prisma/client';", "let client;", "client = new PrismaClient();", "globalThis.shared = new PrismaClient();", "export const db = client;"],
+      "app/api/a/route.ts": ["import { db } from '../../../lib/db';", "export async function GET() { return Response.json(await db.post.count()); }"],
+      "app/api/b/route.ts": "export async function GET() { return Response.json(await globalThis.shared.post.count()); }",
+    });
+    expect(flowOf(graph, "GET /api/a").touches.models).toEqual([{ name: "Post", ops: ["count"] }]);
+    expect(flowOf(graph, "GET /api/b").touches.models).toEqual([{ name: "Post", ops: ["count"] }]);
+  });
+  it("gives a possible link when only the shape of the call says what it is", () => {
+    const graph = next({ "app/api/c/route.ts": ["import { context } from 'vendor';", "export async function GET() { const ctx = make(); return Response.json(await ctx.store.post.create({})); }", "function make() { return context.read(); }"] });
+    expect(flowOf(graph, "GET /api/c").databaseFreeConfirmed).toBe(false);
+    expect(graph.edges.filter((edge) => edge.to === "model:Post").map((edge) => [edge.kind, edge.state])).toEqual([["writes-model", "unknown"]]);
+  });
+  it("does not loop on a method that returns itself", () => {
+    const graph = next({
+      "lib/repo.ts": ["export class Repo {", "  again() { return this.again(); }", "  other() { return this.again().other(); }", "}", "export const repo = new Repo();", "export const found = repo.again().other();"],
+      "app/api/d/route.ts": ["import { found } from '../../../lib/repo';", "export async function GET() { return Response.json(found); }"],
+    });
+    expect(addresses(graph)).toEqual(["GET /api/d"]);
+  });
+});
+
+describe("code registered somewhere else", () => {
+  const graph = scanFiles({
+    "package.json": '{"dependencies":{"express":"4","passport":"0.7","typedi":"0.10"}}',
+    "app.js": [
+      "const express = require('express');",
+      "const passport = require('passport');",
+      "const { Container } = require('typedi');",
+      "const app = express();",
+      "app.get('/login', passport.authenticate('local'), (req, res) => res.send('ok'));",
+      "app.get('/me', async (req, res) => res.json(await Container.get('users').find()));",
+      "app.get('/ping', (req, res) => res.send('pong'));",
+    ],
+  });
+  it("is never called free of a database", () => {
+    expect(flowOf(graph, "GET /login").databaseFreeConfirmed).toBe(false);
+    expect(flowOf(graph, "GET /me").databaseFreeConfirmed).toBe(false);
+    expect(flowOf(graph, "GET /ping").databaseFreeConfirmed).toBe(true);
+  });
+  it("counts when it runs around the route", () => {
+    const around = scanFiles({ "package.json": '{"dependencies":{"express":"4","passport":"0.7"}}', "app.js": ["const app = require('express')();", "const passport = require('passport');", "app.use(passport.session());", "app.get('/x', (req, res) => res.send('x'));"] });
+    expect(flowOf(around, "GET /x").databaseFreeConfirmed).toBe(false);
+  });
+});
+
+describe("a connection opened after it is declared", () => {
+  it("is linked in JavaScript", () => {
+    const graph = scanFiles({
+      "package.json": '{"dependencies":{"express":"4","mongodb":"6"}}',
+      "db.js": ["const { MongoClient } = require('mongodb');", "let db;", "const state = {};", "async function connect() { const client = new MongoClient('x'); db = client.db('shop'); state.db = client.db('shop'); }", "const read = () => db;", "module.exports = { connect, read, state };"],
+      "app.js": ["const { read, state } = require('./db');", "const app = require('express')();", "app.get('/read', async (req, res) => res.json(await read().collection('a').find().toArray()));", "app.get('/state', async (req, res) => res.json(await state.db.collection('a').find().toArray()));"],
+    });
+    expect(flowOf(graph, "GET /read").touches.services).toEqual(["MongoDB"]);
+    expect(flowOf(graph, "GET /state").touches.services).toEqual(["MongoDB"]);
+  });
+  it("is linked in Python", () => {
+    const graph = scanFiles({
+      "db.py": ["from motor.motor_asyncio import AsyncIOMotorClient", "class Holder:", "    client = None", "holder = Holder()", "plain = None", "def connect():", "    global plain", "    holder.client = AsyncIOMotorClient('x')", "    Holder.other = AsyncIOMotorClient('x')", "    plain = AsyncIOMotorClient('x')", "def get_client():", "    return holder.client"],
+      "main.py": ["from fastapi import FastAPI, Depends", "import db", "from db import holder, Holder, get_client", "app = FastAPI()", "@app.get('/holder')", "async def a():", "    return await holder.client.shop.books.find_one({})", "@app.get('/class')", "async def b():", "    return await Holder.other.shop.books.find_one({})", "@app.get('/global')", "async def c():", "    return await db.plain.shop.books.find_one({})", "@app.get('/depends')", "async def d(client=Depends(get_client)):", "    return await client.shop.books.find_one({})"],
+    });
+    for (const id of ["GET /holder", "GET /class", "GET /global", "GET /depends"]) expect([id, flowOf(graph, id).touches.services]).toEqual([id, ["MongoDB"]]);
+  });
+});
+
+describe("Python functions that return each other's results", () => {
+  it("are read once each", () => {
+    const names = Array.from({ length: 40 }, (_, index) => index);
+    const graph = scanFiles({
+      "main.py": ["from fastapi import FastAPI", "app = FastAPI()", ...names.flatMap((index) => [`def f${index}():`, ...names.slice(0, 8).map((offset) => `    if x: return f${(index + offset + 1) % 40}()`)]), "@app.get('/x')", "def x():", "    return f0().name()"],
+    });
+    expect(addresses(graph)).toEqual(["GET /x"]);
+    expect(graph.stats.scanMs).toBeLessThan(5000);
+  });
+});
+
+describe("imports in a monorepo", () => {
+  it("follow aliases inherited from a config in another folder", () => {
+    const graph = scanFiles({
+      "tsconfig.base.json": '{"compilerOptions":{"paths":{"@acme/data/*":["./libs/data/src/*"]}}}',
+      "apps/api/tsconfig.json": '{"extends":"../../tsconfig.base.json"}',
+      "apps/api/src/main.ts": ["import express from 'express';", "import { rows } from '@acme/data/rows';", "const app = express();", "app.get('/rows', async (req, res) => res.json(await rows()));"],
+      "libs/data/src/rows.ts": ["import { Pool } from 'pg';", "const pool = new Pool();", "export const rows = () => pool.query('select 1');"],
+      "package.json": '{"dependencies":{"express":"4","pg":"8"}}',
+    });
+    expect(flowOf(graph, "GET /rows").touches.services).toEqual(["PostgreSQL (pg)"]);
+  });
+  it("follow the project's own packages to their source", () => {
+    const graph = scanFiles({
+      "package.json": '{"workspaces":["apps/*","packages/*"]}',
+      "packages/db/package.json": '{"name":"@acme/db","main":"dist/index.js","exports":{".":"./dist/index.js","./rows":"./dist/rows.js"}}',
+      "packages/db/src/index.ts": "export { rows } from './rows';",
+      "packages/db/src/rows.ts": ["import { Pool } from 'pg';", "export const rows = () => new Pool().query('select 1');"],
+      "packages/lost/package.json": '{"name":"@acme/lost","main":"dist/index.js"}',
+      "apps/api/main.ts": ["import express from 'express';", "import { rows } from '@acme/db';", "import { rows as direct } from '@acme/db/rows';", "import { gone } from '@acme/lost';", "const app = express();", "app.get('/rows', async (req, res) => res.json(await rows()));", "app.get('/direct', async (req, res) => res.json(await direct()));", "app.get('/lost', async (req, res) => res.json(await gone()));"],
+    });
+    expect(flowOf(graph, "GET /rows").touches.services).toEqual(["PostgreSQL (pg)"]);
+    expect(flowOf(graph, "GET /direct").touches.services).toEqual(["PostgreSQL (pg)"]);
+    expect(flowOf(graph, "GET /lost").databaseFreeConfirmed).toBe(false);
+  });
+});
+
+describe("more ways to write routes", () => {
+  it("reads an Express app passed in an object and routers returned by functions", () => {
+    const graph = scanFiles({
+      "package.json": '{"dependencies":{"express":"4"}}',
+      "config.ts": "export default { api: { prefix: '/api' } };",
+      "users.ts": ["import { Router } from 'express';", "const route = Router();", "export default (app: Router) => {", "  app.use('/users', route);", "  route.get('/me', (req, res) => res.send('me'));", "};"],
+      "routes.ts": ["import { Router } from 'express';", "import users from './users';", "export default () => {", "  const app = Router();", "  users(app);", "  return app;", "};"],
+      "load.ts": ["import express from 'express';", "import config from './config';", "import routes from './routes';", "export default ({ app }: { app: express.Application }) => {", "  app.get('/status', (req, res) => res.send('ok'));", "  app.use(config.api.prefix, routes());", "};"],
+    });
+    expect(addresses(graph)).toEqual(["GET /api/users/me", "GET /status"]);
+    expect(graph.routes.some((route) => route.prefixUnknown)).toBe(false);
+  });
+  it("reads a FastAPI router with two names", () => {
+    const graph = scanFiles({ "main.py": ["from fastapi import FastAPI, APIRouter", "app = FastAPI()", "users = r = APIRouter()", "@r.get('/users')", "def all_users():", "    return 1", "app.include_router(users, prefix='/api')"] });
+    expect(addresses(graph)).toEqual(["GET /api/users"]);
+    expect(graph.routes[0]?.prefixUnknown).toBeUndefined();
+  });
+  it("reads wildcards in the middleware of a Nest module", () => {
+    const graph = scanFiles({
+      "package.json": '{"dependencies":{"@nestjs/common":"11"}}',
+      "app.ts": [
+        "import { Controller, Get, Injectable, MiddlewareConsumer, Module } from '@nestjs/common';",
+        "import { NestFactory } from '@nestjs/core';",
+        "@Injectable()",
+        "class Log { use(req, res, next) { next(); } }",
+        "@Controller('cats')",
+        "class Cats { @Get('one') one() { return 1; } }",
+        "@Controller('dogs')",
+        "class Dogs { @Get() all() { return 1; } }",
+        "@Module({ controllers: [Cats, Dogs] })",
+        "class App { configure(consumer: MiddlewareConsumer) { consumer.apply(Log).forRoutes('cats/(.*)'); consumer.apply(Log).forRoutes('cats/*splat'); consumer.apply(Log).forRoutes('cats/{*splat}'); } }",
+        "NestFactory.create(App);",
+      ],
+    });
+    expect(flowOf(graph, "GET /cats/one").around).toHaveLength(3);
+    expect(flowOf(graph, "GET /dogs").around).toHaveLength(0);
+  });
+  it("finds tables declared with as_declarative", () => {
+    const graph = scanFiles({ "models.py": ["from sqlalchemy import Column, Integer", "from sqlalchemy.ext.declarative import as_declarative", "@as_declarative()", "class Base:", "    id = Column(Integer)", "class User(Base):", "    id = Column(Integer, primary_key=True)"] });
+    expect(graph.models.map((model) => model.name)).toEqual(["User"]);
+  });
+});
+
+describe("the graph on disk", () => {
+  it("shares what requests have in common, and gives the same graph back", () => {
+    const { graph } = scanProject(join(import.meta.dirname, "fixtures/express-app"));
+    const packed = packGraph(graph);
+    expect(packed.flowItems.steps.length).toBeLessThan(graph.flows.reduce((sum, flow) => sum + flow.steps.length, 0));
+    expect(unpackGraph(JSON.parse(JSON.stringify(packed)))).toEqual(JSON.parse(JSON.stringify(graph)));
   });
 });
