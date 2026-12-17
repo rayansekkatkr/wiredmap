@@ -18,6 +18,9 @@ const check = (condition, message) => {
   console.log(`ok  ${message}`);
 };
 
+/** A route of the test project, taken away to see whether `diff` tells. */
+const REMOVED = "app/api/ghost/route.ts";
+
 const isPublished = process.argv.includes("--published");
 if (!isPublished) execFileSync(process.execPath, [join(root, "scripts/release.mjs"), "--pack"], { cwd: root, stdio: "inherit" });
 const archive = isPublished ? undefined : readdirSync(root).find((file) => file.endsWith(`-${version}.tgz`));
@@ -46,6 +49,16 @@ try {
     const left = readdirSync(join(project, ".wiredmap")).filter((file) => /tmp|\.part/.test(file));
     check(/^Scanned/m.test(again) && left.length === 0, `${fixture}: a second run replaces the first`);
   }
+  const project = join(work, "my projects", "trap-app");
+  const git = (...args) => execFileSync("git", ["-c", "user.name=check", "-c", "user.email=check@example.com", "-c", "core.safecrlf=false", ...args], { cwd: project, encoding: "utf8" });
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-q", "-m", "first");
+  const compare = () => execFileSync("npx", ["wiredmap", "diff", "--out", "../changes"], { cwd: project, encoding: "utf8", shell });
+  check(/ 0 file\(s\) changed/.test(compare()) && /No difference found/.test(compare()), "diff finds nothing in a project that did not change");
+  rmSync(join(project, REMOVED));
+  const status = git("status", "--porcelain");
+  check(compare().includes("Requests no longer found") && git("status", "--porcelain") === status, "diff shows requests that are gone, and leaves the project as it was");
   check(execFileSync("npx", ["wiredmap", "--version"], { cwd: work, encoding: "utf8", shell }).trim() === version, "the command gives its version");
   const wrong = spawnSync("npx", ["wiredmap", "map", "no-such-folder"], { cwd: work, encoding: "utf8", shell });
   check(wrong.status !== 0 && !/\n\s+at /.test(wrong.stderr), "a wrong folder is explained without a stack trace");

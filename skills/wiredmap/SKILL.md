@@ -59,6 +59,10 @@ Write for someone who built this app with AI and cannot read code.
 - Never copy values from the code: no keys, tokens, passwords, email addresses or customer data. The page may be shared, and `render` refuses text shaped like a credential.
 - Each summary must stay under 800 characters.
 
+## Checking a change
+
+To say what a change does to the app, before a commit or a merge, run `npx -y @rayansekkat/wiredmap diff`, or `diff main` for a whole branch. It needs no explanations. Read `.wiredmap/diff.json` for the details, and open the cited lines before you report anything. "No longer found" never means "removed": say that a protection is no longer found, where it was, and whether the diff marks it as uncertain.
+
 ## Reporting findings
 
 The scan reports leads, not verdicts. "No reference found" and "no proven caller" do not prove that code is unused, because dynamic loading, outside clients and links built at runtime are invisible to it. Do not delete or change anything unless the person asks.
