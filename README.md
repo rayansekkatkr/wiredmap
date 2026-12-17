@@ -252,7 +252,8 @@ Explanations and file paths do end up in `map.html`, so read it before sharing i
 - "Runs for some requests" means that at least one address of the route escapes the protection, or that the scan could not rule it out. With the `matcher` `/((?!blog/public).*)`, `/blog/[slug]` is one of these routes, because `/blog/public` belongs to it. Conditions written inside the middleware itself are not read.
 - When several schemas of a monorepo have a table of the same name, the one a query uses is told by the client that the code imports, then by the package or folder it is in. When that does not settle it, the map says so.
 - Next.js Server Actions are followed from the pages that use them, but not shown as requests of their own.
-- `diff` compares what runs around a request, in which order and for which addresses, which functions with a name such as `requireUser` its code leads to, and what it reaches. It does not compare a condition written in a handler, such as a test on the owner of a row. Requests whose own code changed are listed for that reason, and so are exported Server Actions. A condition in a deeper function is not listed. A protection can also keep its name and lose its effect, so read those listed as changed.
+- `diff` compares what runs around a request, in which order and for which addresses, which functions with a name such as `requireUser` its code leads to, and what it reaches. It does not compare a condition written in the code, such as a test on the owner of a row. For that reason it lists, to be read, the handlers and exported Server Actions whose own code changed, and the functions behind a request that use a table and changed. A condition in any other function is not listed. A protection can also keep its name and lose its effect, so read those whose code changed.
+- "No protection recognised" goes by roles and names. A public page has none, and a middleware with a name that says nothing, such as `handle`, is not counted as one.
 - `diff` reads both versions, so it takes about twice as long as a scan. It keeps a copy of both in a temporary folder while it runs.
 - `.vue`, `.svelte` and `.astro` files are not read.
 - A Prisma client passed to other code is followed into parameters typed as a Prisma client. Elsewhere it is noted as unknown.
@@ -286,7 +287,7 @@ Options:
 
 `--markdown` also writes the result to `diff.md`, with links to the lines on GitHub. This is what the [GitHub Action](#on-each-pull-request) puts on pull requests, and it works in any other CI. Most of them fetch a single commit by default, so ask yours for the whole history to have an earlier version to compare with.
 
-The command succeeds whether or not there are differences. To decide on them in a script, read `summary` in `diff.json`.
+The command succeeds whether or not there are differences. To decide on them in a script, read `status` in `diff.json`: `changes`, `to-read` when only the code of handlers or functions changed, `no-changes`, or `inconclusive` when no request was found, which says nothing about the project. `summary` holds the numbers.
 
 Exit codes: `0` success, `1` invalid input, `2` usage error.
 

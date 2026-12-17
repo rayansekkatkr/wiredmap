@@ -61,7 +61,7 @@ Write for someone who built this app with AI and cannot read code.
 
 ## Checking a change
 
-To say what a change does to the app, before a commit or a merge, run `npx -y @rayansekkat/wiredmap diff`, or `diff main` for a whole branch. It needs no explanations. Read `.wiredmap/diff.json` for the details, and open the cited lines before you report anything. "No longer found" never means "removed": say that a protection is no longer found, where it was, and whether the diff marks it as uncertain.
+To say what a change does to the app, before a commit or a merge, run `npx -y @rayansekkat/wiredmap diff`, or `diff main` for a whole branch. It needs no explanations. Read `.wiredmap/diff.json` for the details, and open the cited lines before you report anything. If `status` is `inconclusive`, no request was found: say so, and never that nothing changed. If it is `to-read`, read the code listed under `requests.toRead` and `functionsToRead`, looking for a check that is gone. "No longer found" never means "removed": say that a protection is no longer found, where it was, and whether the diff marks it as uncertain.
 
 ## Reporting findings
 

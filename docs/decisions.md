@@ -88,7 +88,9 @@ The comparison reads every link that the scan found, and not the map. On a reque
 
 "Runs for some requests" is not enough to compare two versions, since `/blog/admin` and `/blog/public` are both a part of `/blog/[slug]`. The graph keeps the patterns, and the diff works out whether both choose the same addresses of that route.
 
-Conditions written inside a handler are not compared, because telling a change of rule from a change of style needs a reader. The diff lists the requests whose own code changed instead, under a title that asks for that reading, and does not count them as a change of architecture.
+Conditions written inside a handler are not compared, because telling a change of rule from a change of style needs a reader. The diff lists the code to read instead: handlers that changed, and functions behind a request that use a table and changed, since an owner is most often checked where the row is loaded. Listing every function that changed would repeat the Git diff.
+
+A report never says that a project is the same as before. It says that no difference was found in what could be compared, and how many requests that was. When no request is found at all, the result is `inconclusive`, because a wrong folder or a framework that is not read would otherwise look like a clean review. What a reviewer must not miss comes first and is never folded: protections that are no longer found, new requests that reach data with no protection recognised, then code to read. When a list is too long to be explained, the rest keeps its names.
 
 ## A report on a pull request trusts no name
 
