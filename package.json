@@ -1,6 +1,6 @@
 {
   "name": "@rayansekkat/wiredmap",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "See how your AI-built app is actually wired: a local, evidence-backed architecture map of Next.js, Express, NestJS and FastAPI projects, with a file:line reference behind every link.",
   "license": "MIT",
   "author": "Rayan Sekkat",
