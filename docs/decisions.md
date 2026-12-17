@@ -90,6 +90,10 @@ The comparison reads every link that the scan found, and not the map. On a reque
 
 Conditions written inside a handler are not compared, because telling a change of rule from a change of style needs a reader. The diff lists the requests whose own code changed instead, under a title that asks for that reading, and does not count them as a change of architecture.
 
+## A report on a pull request trusts no name
+
+Whoever opens a pull request chooses the names of its files, routes and functions, and `diff.md` is read by people with more rights than them. Every name is therefore written as code, where Markdown gives it no meaning: it cannot add a link, mention someone, hide text or close a section. The GitHub Action that posts it lives in a repository of its own, because GitHub Marketplace asks for that, and it holds no logic about architecture. All the wording is here, where it is tested.
+
 ## The report cannot phone home
 
 The map bundles its libraries and fonts into one file, and a Content-Security-Policy blocks network access. A report people may share should not depend on trusting the tool's authors.
