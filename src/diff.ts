@@ -67,6 +67,8 @@ export interface Change {
   name: string;
   role?: AroundRef["role"];
   access?: Access;
+  /** True for a layout in which nothing seems to decide who may see the page. */
+  onlyDraws?: true;
   /** Where it is written, in the version that shows it. */
   evidence: Evidence;
   in: "before" | "after";
@@ -233,9 +235,10 @@ export function compareSnapshots(before: Snapshot, after: Snapshot, renamed: Map
         if (old.sometimes !== now.sometimes) changes.push({ about: "protection", how: now.sometimes ? "sometimes" : "always", name: now.name, role: now.role, ...(now.only ? { now: now.only.written } : {}), evidence: now.evidence, in: "after", isCertain: true });
         const names = [...differing(old.runs, now.runs), ...(old.setup === now.setup ? [] : [now.setup && now.name !== "inline function" ? now.setup.slice(0, 80) : now.name])];
         // A layout draws the page around another, so only what checks something in it counts.
-        if (names.length > 0 && (now.role !== "layout" || names.some(isCheck))) noteCode(now.role, now.name, now.evidence, now.role === "layout" ? names.filter(isCheck) : names, b.label);
-      } else if (now) changes.push({ about: "protection", how: "found", name: now.name, role: now.role, evidence: now.evidence, in: "after", isCertain: isReadAround.before });
-      else if (old) changes.push({ about: "protection", how: "not-found", name: old.name, role: old.role, evidence: old.evidence, in: "before", isCertain: isReadAround.after });
+        const asked = now.role === "layout" ? [...new Set([...names.filter(isCheck), ...differentWords(old.gates, now.gates)])] : names;
+        if (asked.length > 0) noteCode(now.role, now.name, now.evidence, asked, b.label);
+      } else if (now) changes.push({ about: "protection", how: "found", name: now.name, role: now.role, ...(now.onlyDraws ? { onlyDraws: true } : {}), evidence: now.evidence, in: "after", isCertain: isReadAround.before });
+      else if (old) changes.push({ about: "protection", how: "not-found", name: old.name, role: old.role, ...(old.onlyDraws ? { onlyDraws: true } : {}), evidence: old.evidence, in: "before", isCertain: isReadAround.after });
     }
 
     const last = (name: string) => name.split(".").at(-1) as string;
@@ -249,8 +252,8 @@ export function compareSnapshots(before: Snapshot, after: Snapshot, renamed: Map
       if (was && is && was !== is) noteCode("check", check.name, check.evidence, [check.name], b.label);
     }
     if (changes.length > 0) changed.push({ ...describe(b), isExposed: isExposed(b, after), changes });
-    // Most of what changes in a page is how it looks, unless it opens the data itself.
-    if (a.body !== b.body && (!b.isPage || a.usesData || b.usesData)) toRead.push(describe(b));
+    // Most of what changes in a page is how it looks, unless it opens the data itself or asks who is there.
+    if (a.body !== b.body && (!b.isPage || a.usesData || b.usesData || differentWords(a.gates, b.gates).length > 0)) toRead.push(describe(b));
   }
 
   const actions = new Set(before.actions.map((item) => newKey(item.key)));
@@ -297,6 +300,9 @@ export function compareSnapshots(before: Snapshot, after: Snapshot, renamed: Map
   const { requests, tables } = diff;
   return { ...diff, hasChanges: [requests.added, requests.gone, requests.moved, requests.changed, diff.protectionCode, tables.added, tables.gone, tables.moved, tables.renamed, diff.services.added, diff.services.gone].some((list) => list.length > 0) };
 }
+
+/** Words that only one of the two versions has. */
+const differentWords = (a: string[] = [], b: string[] = []) => [...a.filter((word) => !b.includes(word)), ...b.filter((word) => !a.includes(word))].sort();
 
 /** Reading a table or calling a payment service counts. Sending a measure or checking the shape of data does not. */
 const isExposed = (item: RequestSnapshot, { services }: Snapshot) =>
