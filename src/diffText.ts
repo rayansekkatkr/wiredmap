@@ -1,4 +1,5 @@
 import type { ArchitectureDiff, Change, ChangedRequest, RequestChange } from "./diff.js";
+import { isCheck } from "./snapshot.js";
 import type { Evidence } from "./types.js";
 
 /** Past this many, requests are counted instead of listed. The JSON file holds them all. */
@@ -38,12 +39,48 @@ export const folderName = (app: string) => app || "the root";
 
 /** The numbers that say at a glance what a change does. A guard that is gone from ten requests counts once. */
 export function summarise(diff: ArchitectureDiff) {
+  const { requests, tables, services } = diff;
+  const accesses = (how: Change["how"]) => group(requests.changed, (change) => !isAboutProtection(change) && change.how === how).length;
   return {
-    protectionsToCheck: group(diff.requests.changed, (change) => isAboutProtection(change) && isLoss(change)).length,
-    requestsAdded: diff.requests.added.length,
-    requestsGone: diff.requests.gone.length,
-    dataAdded: group(diff.requests.changed, (change) => !isAboutProtection(change) && change.how === "found").length,
+    protectionsToCheck: group(requests.changed, (change) => isAboutProtection(change) && isLoss(change)).length,
+    /** New requests that reach data or a service, with nothing around them that seems to decide who may call them. */
+    requestsToCheck: requests.added.filter((item) => item.isExposed).length,
+    handlersToRead: requests.toRead.length,
+    functionsToRead: diff.functionsToRead.length,
+    requestsAdded: requests.added.length,
+    /** How many of those could have been there before, in a part that was not read. */
+    requestsMaybeNew: requests.added.filter((item) => !item.isCertain).length,
+    requestsGone: requests.gone.length,
+    requestsMoved: requests.moved.length,
+    dataAdded: accesses("found"),
+    dataGone: accesses("not-found"),
+    protectionsAdded: group(requests.changed, (change) => isAboutProtection(change) && !isLoss(change)).length,
+    protectionsChanged: diff.protectionCode.filter(isProtection).length,
+    /** Such as a pipe or a logger. */
+    middlewareChanged: diff.protectionCode.filter((item) => !isProtection(item)).length,
+    tablesChanged: tables.added.length + tables.gone.length + tables.moved.length + tables.renamed.length,
+    servicesAdded: services.added.length,
+    servicesGone: services.gone.length,
   };
+}
+
+/** Whether something decides who may go on, as far as its role and its name tell. The others parse, log or draw. */
+export const isProtection = ({ role, name }: ArchitectureDiff["protectionCode"][number]) => role === "guard" || role === "check" || isCheck(name) || (role === "middleware" && name === "middleware");
+
+/** `inconclusive` is for a project where no request is found: that nothing differs then says nothing about it. */
+export type Status = "changes" | "to-read" | "no-changes" | "inconclusive";
+export function statusOf(diff: ArchitectureDiff): Status {
+  if (diff.compared.before + diff.compared.after === 0) return "inconclusive";
+  if (diff.hasChanges) return "changes";
+  return diff.requests.toRead.length + diff.functionsToRead.length > 0 ? "to-read" : "no-changes";
+}
+export const FRAMEWORKS = "Next.js, Express, NestJS and FastAPI";
+/** What to know before reading anything else, when one version has no request or neither has. */
+export function warningOf({ compared }: ArchitectureDiff): string | null {
+  if (compared.before + compared.after === 0) return `No request was found in either version, so nothing is known about protections or data. Wiredmap reads ${FRAMEWORKS}. In a repository with several apps, choose the folder of one of them.`;
+  if (compared.after === 0) return "No request is found any more in the new version. Either they are all gone, or they are now written in a way that the scan does not read.";
+  if (compared.before === 0) return "No request was found in the earlier version, so all of them are shown as added.";
+  return null;
 }
 
 /** The same change often touches many requests, such as a guard taken off a controller. */
@@ -64,13 +101,23 @@ export function group(requests: ChangedRequest[], about: (change: Change) => boo
     .sort((a, b) => b.labels.length - a.labels.length);
 }
 
+/** Those to look at first: what writes, then what reads. */
+export function exposedFirst(added: RequestChange[]): RequestChange[] {
+  const isWriting = (item: RequestChange) => item.touches.some((touch) => touch.startsWith("writes "));
+  return [...added.filter((item) => item.isExposed && isWriting(item)), ...added.filter((item) => item.isExposed && !isWriting(item))];
+}
+
 export function diffText(diff: ArchitectureDiff): string[] {
   const lines: string[] = [];
   const section = (title: string, content: string[]) => {
     if (content.length > 0) lines.push("", title, ...content.map((line) => `  ${line}`));
   };
   const { requests, tables, services } = diff;
-  if (!diff.hasChanges) lines.push("", "No difference found in requests, protections, data, tables or services.");
+  const warning = warningOf(diff);
+  if (warning) lines.push("", warning);
+  const status = statusOf(diff);
+  if (status === "no-changes") lines.push("", `No difference found in what could be compared: requests, protections, data, tables and services.`);
+  if (status === "to-read") lines.push("", "No difference found in what could be compared, but some code has to be read.");
 
   const protections = group(requests.changed, isAboutProtection);
   const lost = protections.filter(({ change }) => isLoss(change));
@@ -88,10 +135,11 @@ export function diffText(diff: ArchitectureDiff): string[] {
   );
 
   const request = (sign: string) => (item: RequestChange): string[] => [
-    `${sign} ${item.label}  ${at(item.evidence)}${item.isCertain ? "" : sign === "+" ? "  (may not be new)" : "  (may still exist)"}`,
-    `    ${item.touches.length > 0 ? list(item.touches) : "no table or service found"}; ${item.protections.length > 0 ? `behind ${list(item.protections)}` : "no protection found around it"}${item.isRead ? "" : "; part of its code could not be read"}`,
+    `${sign === "+" && item.isExposed ? "!" : sign} ${item.label}  ${at(item.evidence)}${item.isCertain ? "" : sign === "+" ? "  (may not be new)" : "  (may still exist)"}`,
+    `    ${item.touches.length > 0 ? list(item.touches) : "no table or service found"}; ${item.protections.length > 0 ? `behind ${list(item.protections)}` : "no protection found around it"}${item.isExposed && item.protections.length > 0 ? ", none of which is recognised as a protection" : ""}${item.isRead ? "" : "; part of its code could not be read"}`,
   ];
-  section("Requests added", requests.added.flatMap(request("+")));
+  section("New requests that reach data or a service, with no protection recognised", exposedFirst(requests.added).flatMap(request("+")));
+  section("Requests added", requests.added.filter((item) => !item.isExposed).flatMap(request("+")));
   section("Requests no longer found", requests.gone.flatMap(request("-")));
   const folder = folderName;
   section("Requests that moved", requests.moved.map(({ before, after }) => `~ ${before.label}${before.app === after.app ? ` is now ${after.label}` : ` of ${folder(before.app)} is now ${after.label === before.label ? "" : `${after.label} `}in ${folder(after.app)}`}  ${at(after.evidence)}`));
@@ -114,6 +162,10 @@ export function diffText(diff: ArchitectureDiff): string[] {
   section("Requests to read: their own code changed, and a condition written there is not compared", [
     ...requests.toRead.slice(0, MOST_READ).map((item) => `~ ${item.label}  ${at(item.evidence)}`),
     ...(requests.toRead.length > MOST_READ ? [`  and ${requests.toRead.length - MOST_READ} more, in diff.json`] : []),
+  ]);
+  section("Functions to read: they use data, and their code changed", [
+    ...diff.functionsToRead.slice(0, MOST_READ).map((item) => `~ ${item.name}  ${at(item.evidence)}, run by ${list(item.requests)}`),
+    ...(diff.functionsToRead.length > MOST_READ ? [`  and ${diff.functionsToRead.length - MOST_READ} more, in diff.json`] : []),
   ]);
   section("Not compared", diff.notCompared.map((limit) => `? ${limit}`));
   return lines;

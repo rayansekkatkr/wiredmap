@@ -1,10 +1,12 @@
 import type { ArchitectureDiff, RequestChange } from "./diff.js";
-import { count, folderName, group, isAboutProtection, isLoss, ROLES, sentence, summarise, UNREAD } from "./diffText.js";
+import { count, exposedFirst, folderName, group, isAboutProtection, isLoss, isProtection, ROLES, sentence, statusOf, summarise, UNREAD, warningOf } from "./diffText.js";
 import type { Evidence } from "./types.js";
 
 /** Past these, items are counted. The JSON file holds them all. */
 const MOST_NAMES = 6;
 const MOST_ITEMS = 20;
+/** How many of the others still have their name written. */
+const MOST_NAMED = 60;
 /** GitHub refuses a comment of more than 65,536 characters. */
 const LONGEST = 60_000;
 
@@ -39,9 +41,15 @@ export interface Place {
   toolVersion: string;
 }
 
+/** One line of a section, and the name that stands for it when there is no room for the line. */
+interface Item {
+  name: string;
+  text: string;
+}
+
 /** The result for a pull request: what to check first, and the rest folded. */
 export function diffMarkdown(diff: ArchitectureDiff, place: Place): string {
-  const names = (list: string[]) => `${list.slice(0, MOST_NAMES).map(code).join(", ")}${list.length > MOST_NAMES ? ` and ${list.length - MOST_NAMES} more` : ""}`;
+  const names = (list: string[]): string => `${list.slice(0, MOST_NAMES).map(code).join(", ")}${list.length > MOST_NAMES ? ` and ${list.length - MOST_NAMES} more` : ""}`;
   const at = ({ file, line }: Evidence, side: "before" | "after" = "after", lines = [line]) => {
     const label = code(`${file}:${lines.slice(0, MOST_NAMES).join(", ")}`);
     const commit = side === "before" ? place.from : place.to;
@@ -49,7 +57,6 @@ export function diffMarkdown(diff: ArchitectureDiff, place: Place): string {
     const path = [...place.folder.split("/").filter(Boolean), ...file.split("/")].map((part) => encodeURIComponent(part).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)).join("/");
     return `[${label}](${place.repository}/blob/${commit}/${path}#L${lines[0] ?? line})`;
   };
-  const items = (list: string[]) => [...list.slice(0, MOST_ITEMS), ...(list.length > MOST_ITEMS ? [`- and ${list.length - MOST_ITEMS} more, in \`diff.json\``] : [])].join("\n");
   const { requests, tables, services } = diff;
 
   const protections = group(requests.changed, isAboutProtection).map((item) => {
@@ -59,66 +66,113 @@ export function diffMarkdown(diff: ArchitectureDiff, place: Place): string {
       `${change.in === "before" ? "It was at" : "See"} ${at(change.evidence, change.in, lines)}.`,
       ...(unsure === 0 ? [] : [change.how === "found" ? `It may not be new: ${UNREAD.before}.` : `It may still run: ${unsure === labels.length ? UNREAD.all : UNREAD.some(unsure)}.`]),
     ];
-    return { isLoss: isLoss(change), text: `- ${sentence(change, code)}${change.how === "found" || change.how === "not-found" ? ` ${count(labels.length, "request")}` : ""}: ${names(labels)}  \n  ${details.join(" ")}` };
+    return { isLoss: isLoss(change), name: change.name, text: `- ${sentence(change, code)}${change.how === "found" || change.how === "not-found" ? ` ${count(labels.length, "request")}` : ""}: ${names(labels)}  \n  ${details.join(" ")}` };
   });
-  const request = (side: "before" | "after") => (item: RequestChange) =>
-    `- ${code(item.label)} at ${at(item.evidence, side)}${item.isCertain ? "" : side === "after" ? " (may not be new)" : " (may still exist)"}  \n  ${item.touches.length > 0 ? `Reaches ${names(item.touches)}` : "No table or service found"}, ${item.protections.length > 0 ? `behind ${names(item.protections)}` : "**no protection found around it**"}.${item.isRead ? "" : " Part of its code could not be read."}`;
+  const request = (side: "before" | "after") => (item: RequestChange): Item => ({
+    name: item.label,
+    text: `- ${code(item.label)} at ${at(item.evidence, side)}${item.isCertain ? "" : side === "after" ? " (may not be new)" : " (may still exist)"}  \n  ${item.touches.length > 0 ? `Reaches ${names(item.touches)}.` : "No table or service found."} ${item.protections.length > 0 ? `${side === "after" ? "It runs" : "It ran"} behind ${names(item.protections)}.` : "No protection was recognised around it."}${item.isRead ? "" : " Part of its code could not be read."}`,
+  });
   const table = ({ name, app }: { name: string; app: string }) => (app ? `${code(name)} of ${code(app)}` : code(name));
 
-  const sections: { title: string; list: string[]; isFolded?: boolean }[] = [
-    { title: "Protections and middleware to check", list: protections.filter((item) => item.isLoss).map((item) => item.text) },
-    { title: "Requests added", list: requests.added.map(request("after")) },
-    { title: "Requests no longer found", list: requests.gone.map(request("before")) },
-    { title: "Requests that moved", list: requests.moved.map(({ before, after }) => `- ${code(before.label)}${before.app === after.app ? ` is now ${code(after.label)}` : ` of ${code(folderName(before.app))} is now ${after.label === before.label ? "" : `${code(after.label)} `}in ${code(folderName(after.app))}`} at ${at(after.evidence)}`) },
-    { title: "Services", list: [...services.added.map((name) => `- ${code(name)} is now used`), ...services.gone.map((name) => `- ${code(name)} is no longer seen in the code`)] },
-    { title: "Protections and middleware added", isFolded: true, list: protections.filter((item) => !item.isLoss).map((item) => item.text) },
+  const changedCode = ({ name, role, evidence, changed, requests: labels }: ArchitectureDiff["protectionCode"][number]): Item => ({
+    name,
+    text: `- ${code(name)} (${ROLES[role]}), around ${count(labels.length, "request")}, at ${at(evidence)}${changed.length === 1 && changed[0] === name ? "" : `  \n  Changed: ${names(changed)}`}`,
+  });
+
+  const sections: { title: string; list: Item[]; hint?: string; isFolded?: boolean }[] = [
+    { title: "Protections and middleware to check", list: protections.filter((item) => item.isLoss) },
+    { title: "New requests that reach data or a service, with no protection recognised", list: exposedFirst(requests.added).map(request("after")) },
+    { title: "Protections whose code changed", list: diff.protectionCode.filter(isProtection).map(changedCode) },
     {
-      title: "Protections and middleware whose code changed",
-      isFolded: true,
-      list: diff.protectionCode.map(({ name, role, evidence, changed, requests: labels }) => `- ${code(name)} (${ROLES[role]}), around ${count(labels.length, "request")}, at ${at(evidence)}${changed.length === 1 && changed[0] === name ? "" : `  \n  Changed: ${names(changed)}`}`),
+      title: "Code to read yourself",
+      hint: "This code changed. A condition written in it, such as a test on the owner of a row, is not compared.",
+      list: [
+        ...requests.toRead.map((item) => ({ name: item.label, text: `- ${code(item.label)} at ${at(item.evidence)}` })),
+        ...diff.functionsToRead.map((item) => ({ name: item.name, text: `- ${code(item.name)} at ${at(item.evidence)}, run by ${names(item.requests)}` })),
+      ],
     },
+    { title: "Requests added", list: requests.added.filter((item) => !item.isExposed).map(request("after")) },
+    { title: "Requests no longer found", list: requests.gone.map(request("before")) },
+    { title: "Requests that moved", list: requests.moved.map(({ before, after }) => ({ name: after.label, text: `- ${code(before.label)}${before.app === after.app ? ` is now ${code(after.label)}` : ` of ${code(folderName(before.app))} is now ${after.label === before.label ? "" : `${code(after.label)} `}in ${code(folderName(after.app))}`} at ${at(after.evidence)}` })) },
     {
       title: "Data and services reached",
-      isFolded: true,
-      list: group(requests.changed, (change) => !isAboutProtection(change)).map(({ change, labels, unsure, lines }) => `- ${sentence(change, code)}: ${names(labels)}  \n  ${change.in === "before" ? "It was at" : "See"} ${at(change.evidence, change.in, lines)}.${unsure === 0 ? "" : change.how === "found" ? " It may not be new." : " It may still happen."}`),
+      list: group(requests.changed, (change) => !isAboutProtection(change))
+        .sort((a, b) => Number(b.change.how === "found") - Number(a.change.how === "found"))
+        .map(({ change, labels, unsure, lines }) => {
+          const open = change.how === "found" ? labels.filter((label) => requests.changed.some((item) => item.label === label && item.isExposed)) : [];
+          return { name: change.name, text: `- ${sentence(change, code)}: ${names(labels)}  \n  ${change.in === "before" ? "It was at" : "See"} ${at(change.evidence, change.in, lines)}.${unsure === 0 ? "" : change.how === "found" ? " It may not be new." : " It may still happen."}${open.length === 0 ? "" : ` No protection was recognised around ${open.length === labels.length ? (open.length === 1 ? "this request" : "these requests") : names(open)}.`}` };
+        }),
     },
+    { title: "Services", list: [...services.added.map((name) => ({ name, text: `- ${code(name)} is now used` })), ...services.gone.map((name) => ({ name, text: `- ${code(name)} is no longer seen in the code` }))] },
+    { title: "Protections and middleware added", isFolded: true, list: protections.filter((item) => !item.isLoss) },
+    { title: "Middleware whose code changed", isFolded: true, list: diff.protectionCode.filter((item) => !isProtection(item)).map(changedCode) },
     {
       title: "Tables",
       isFolded: true,
       list: [
-        ...tables.added.map((item) => `- ${table(item)} is new, at ${at(item.evidence)}`),
-        ...tables.gone.map((item) => `- ${table(item)} is no longer declared. It was at ${at(item.evidence, "before")}`),
-        ...tables.moved.map(({ name, before, after }) => `- ${code(name)} of ${code(folderName(before.app))} is now declared in ${code(folderName(after.app))}, at ${at(after.evidence)}`),
-        ...tables.renamed.map((item) => `- ${table(item)} is stored in ${code(item.after)} instead of ${code(item.before)}`),
+        ...tables.added.map((item) => ({ name: item.name, text: `- ${table(item)} is new, at ${at(item.evidence)}` })),
+        ...tables.gone.map((item) => ({ name: item.name, text: `- ${table(item)} is no longer declared. It was at ${at(item.evidence, "before")}` })),
+        ...tables.moved.map(({ name, before, after }) => ({ name, text: `- ${code(name)} of ${code(folderName(before.app))} is now declared in ${code(folderName(after.app))}, at ${at(after.evidence)}` })),
+        ...tables.renamed.map((item) => ({ name: item.name, text: `- ${table(item)} is stored in ${code(item.after)} instead of ${code(item.before)}` })),
       ],
     },
-    { title: "Handlers to read yourself", isFolded: true, list: requests.toRead.map((item) => `- ${code(item.label)} at ${at(item.evidence)}`) },
-    { title: "Not compared", isFolded: true, list: diff.notCompared.map((limit) => `- ${plain(limit)}`) },
+    { title: "Not compared", isFolded: true, list: diff.notCompared.map((limit) => ({ name: limit, text: `- ${plain(limit)}` })) },
   ];
 
-  const { protectionsToCheck, requestsAdded, requestsGone, dataAdded } = summarise(diff);
+  const status = statusOf(diff);
+  const numbers = summarise(diff);
+  const { before, after, unread } = diff.compared;
+  const some = (number: number, text: string) => (number > 0 ? [text] : []);
+  const toRead = [...some(numbers.handlersToRead, count(numbers.handlersToRead, "handler")), ...some(numbers.functionsToRead, count(numbers.functionsToRead, "function"))].join(" and ");
+  const isNew = numbers.requestsAdded - numbers.requestsMaybeNew;
   const facts = [
-    ...(protectionsToCheck > 0 ? [`**${count(protectionsToCheck, "protection")} to check**`] : []),
-    ...(requestsAdded > 0 ? [`${count(requestsAdded, "request")} added`] : []),
-    ...(requestsGone > 0 ? [`${count(requestsGone, "request")} no longer found`] : []),
-    ...(dataAdded > 0 ? [`${count(dataAdded, "new access", "new accesses")} to data or services`] : []),
+    ...some(numbers.protectionsToCheck, `**${count(numbers.protectionsToCheck, "protection")} to check**`),
+    ...some(numbers.requestsToCheck, `**${count(numbers.requestsToCheck, "new request")} to check**`),
+    ...some(numbers.protectionsChanged, `**the code of ${count(numbers.protectionsChanged, "protection")} changed**`),
+    ...(toRead ? [`**${toRead} to read**`] : []),
+    ...some(isNew, `${count(isNew, "request")} added`),
+    ...some(numbers.requestsMaybeNew, `${count(numbers.requestsMaybeNew, "request")} found that may not be new`),
+    ...some(numbers.requestsGone, `${count(numbers.requestsGone, "request")} no longer found`),
+    ...some(numbers.requestsMoved, `${count(numbers.requestsMoved, "request")} moved`),
+    ...some(numbers.dataAdded, `${count(numbers.dataAdded, "new access", "new accesses")} to data or services`),
+    ...some(numbers.dataGone, `${count(numbers.dataGone, "access", "accesses")} to data or services no longer seen`),
+    ...some(numbers.servicesAdded, `New ${numbers.servicesAdded === 1 ? "service" : "services"}: ${names(services.added)}`),
+    ...some(numbers.servicesGone, `${numbers.servicesGone === 1 ? "Service" : "Services"} no longer seen: ${names(services.gone)}`),
+    ...some(numbers.protectionsAdded, `${count(numbers.protectionsAdded, "protection")} added`),
+    ...some(numbers.middlewareChanged, `the code of ${count(numbers.middlewareChanged, "middleware", "middlewares")} changed`),
+    ...some(numbers.tablesChanged, `${count(numbers.tablesChanged, "table")} changed`),
   ];
-  const top = `## ${diff.hasChanges ? "What this change does to the app" : "No change to the architecture found"}\n\n${diff.hasChanges ? (facts.length > 0 ? facts.join(" · ") : "Some code around the requests changed.") : "Requests, protections, data and services are the same as before."}`;
+  const titles = { changes: "What this change does to the app", "to-read": "No change found in what could be compared, but some code to read", "no-changes": "No change found in what could be compared", inconclusive: "Nothing could be compared" };
+  const warning = warningOf(diff);
+  const top = [
+    `## ${status === "inconclusive" && diff.hasChanges ? "No request could be compared" : titles[status]}`,
+    ...(facts.length > 0 ? [facts.join(" · ")] : []),
+    ...(warning ? [`> [!WARNING]\n> ${warning}`] : []),
+    ...(after > 0 && status !== "changes" ? [`${count(Math.max(before, after), "request")} compared: no difference was found in what runs around them or in the data and services they reach.${unread > 0 ? ` Part of the code of ${unread === after ? "each of them" : `${unread} of them`} could not be read, and something could differ there.` : ""}`] : []),
+  ].join("\n\n");
   const short = (commit: string | null) => (commit ? `\`${commit.slice(0, 7)}\`` : "your files");
-  const bottom = `<sub>"No longer found" is not proof that something was removed: only what the scan can read is compared. ${short(place.from)} → ${short(place.to)}${place.folder ? `, in ${code(place.folder)}` : ""} · Made by <a href="https://github.com/rayansekkatkr/wiredmap">Wiredmap</a> ${place.toolVersion}</sub>`;
+  const bottom = `<sub>This is a static analysis to help a review, not to replace it. "No longer found" is not proof that something was removed. ${short(place.from)} → ${short(place.to)}${place.folder ? `, in ${code(place.folder)}` : ""} · Made by <a href="https://github.com/rayansekkatkr/wiredmap">Wiredmap</a> ${place.toolVersion}</sub>`;
 
   const parts = [top];
-  let length = top.length + bottom.length;
-  for (const { title, list, isFolded } of sections) {
+  const left: string[] = [];
+  let length = top.length + bottom.length + 500;
+  for (const { title, list, hint, isFolded } of sections) {
     if (list.length === 0) continue;
-    const hint = title === "Handlers to read yourself" ? "Their own code changed. A condition written there, such as a test on the owner of a row, is not compared.\n\n" : "";
-    const text = isFolded ? `<details>\n<summary>${title} (${list.length})</summary>\n\n${hint}${items(list)}\n\n</details>` : `### ${title}\n\n${items(list)}`;
-    length += text.length + 2;
-    if (length > LONGEST) {
-      parts.push("This report is too long to be shown whole. The rest is in `diff.json`.");
-      break;
+    // With less room, fewer are explained and more are only named.
+    const written = [MOST_ITEMS, 8, 3].map((most) => {
+      const named = list.slice(most, most + MOST_NAMED);
+      const others = list.length - most - named.length;
+      const items = [...list.slice(0, most).map((item) => item.text), ...(named.length > 0 ? [`- and ${named.length} more: ${named.map((item) => code(item.name)).join(", ")}${others > 0 ? `, then ${others} others in \`diff.json\`` : ""}`] : [])].join("\n");
+      const body = `${hint ? `${hint}\n\n` : ""}${items}`;
+      return isFolded ? `<details>\n<summary>${title} (${list.length})</summary>\n\n${body}\n\n</details>` : `### ${title}\n\n${body}`;
+    });
+    const text = written.find((item) => length + item.length + 2 <= LONGEST);
+    if (text === undefined) left.push(`${title} (${list.length})`);
+    else {
+      length += text.length + 2;
+      parts.push(text);
     }
-    parts.push(text);
   }
+  if (left.length > 0) parts.push(`Not shown here, because GitHub limits the length of a comment: ${left.join(", ")}. All of it is in \`diff.json\`.`);
   return `${[...parts, bottom].join("\n\n")}\n`;
 }

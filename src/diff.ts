@@ -16,16 +16,19 @@ export interface ArchitectureDiff {
     /** At another address, or the same code in another service. */
     moved: { before: RequestName; after: RequestName }[];
     changed: ChangedRequest[];
-    /** Requests whose own code changed, when nothing else here says so. A condition written in it is not compared. */
+    /** Requests whose own code changed. A condition written in it, such as a test on the owner of a row, is not compared. */
     toRead: RequestName[];
   };
   /** Protections that run the same way, with code that is not the same. */
   protectionCode: { role: AroundRef["role"] | "check"; name: string; evidence: Evidence; changed: string[]; requests: string[] }[];
   tables: { added: TableName[]; gone: TableName[]; /** Same table, declared in another package. */ moved: { name: string; before: TableName; after: TableName }[]; renamed: { name: string; app: string; before: string; after: string }[] };
   services: { added: string[]; gone: string[] };
-  /** False when nothing above holds anything. */
+  /** Functions behind requests whose code changed and that use data themselves, for the same reason. */
+  functionsToRead: { name: string; evidence: Evidence; requests: string[] }[];
+  /** False when nothing is different in what is compared. There can still be code to read, or nothing that could be compared. */
   hasChanges: boolean;
-  compared: { before: number; after: number };
+  /** Number of requests, and how many of the later ones have code that could not be read in full. */
+  compared: { before: number; after: number; unread: number };
   /** Requests that the scan knows about and does not show, so that a change to them is not here either. */
   notCompared: string[];
 }
@@ -42,6 +45,8 @@ export interface RequestChange extends RequestName {
   isRead: boolean;
   /** False when the other version left some routes unread, so that this one could have been there, or still be. */
   isCertain: boolean;
+  /** True when it reaches data or a service, and nothing seems to decide who may call it. */
+  isExposed: boolean;
 }
 export interface TableName {
   name: string;
@@ -49,6 +54,7 @@ export interface TableName {
   evidence: Evidence;
 }
 export interface ChangedRequest extends RequestName {
+  isExposed: boolean;
   changes: Change[];
 }
 export interface Change {
@@ -242,12 +248,20 @@ export function compareSnapshots(before: Snapshot, after: Snapshot, renamed: Map
       const [was, is] = [old && codeBefore.get(newKey(`${old.evidence.file}#${old.name}`)), after.code[`${check.evidence.file}#${check.name}`]];
       if (was && is && was !== is) noteCode("check", check.name, check.evidence, [check.name], b.label);
     }
-    if (changes.length > 0) changed.push({ ...describe(b), changes });
-    else if (a.body !== b.body && !b.isPage) toRead.push(describe(b));
+    if (changes.length > 0) changed.push({ ...describe(b), isExposed: isExposed(b, after), changes });
+    // Most of what changes in a page is how it looks, unless it opens the data itself.
+    if (a.body !== b.body && (!b.isPage || a.usesData || b.usesData)) toRead.push(describe(b));
   }
 
   const actions = new Set(before.actions.map((item) => newKey(item.key)));
   for (const { name, key, file, line } of after.actions) if (actions.has(key) && codeBefore.get(key) !== after.code[key]) toRead.push({ label: `Server Action ${name}`, app: "", evidence: { file, line } });
+
+  // Handlers and Server Actions are listed as such.
+  const listed = new Set([...after.requests.flatMap((item) => item.bodyKeys), ...after.actions.map((item) => item.key)]);
+  const functionsToRead = after.functions
+    .filter(({ key }) => !listed.has(key) && codeBefore.has(key) && codeBefore.get(key) !== after.code[key])
+    .map(({ name, evidence, requests }) => ({ name, evidence, requests: [...requests].sort() }))
+    .sort((a, b) => b.requests.length - a.requests.length || (a.name < b.name ? -1 : 1));
 
   const table = ({ name, app, file, line }: Snapshot["tables"][number]): TableName => ({ name, app, evidence: { file, line } });
   const services = (from: Snapshot, other: Snapshot) => from.services.filter((item) => !other.services.some(({ id }) => id === item.id)).map((item) => item.label).sort();
@@ -255,8 +269,8 @@ export function compareSnapshots(before: Snapshot, after: Snapshot, renamed: Map
   const byLabel = (a: RequestName, b: RequestName) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
   const diff: Omit<ArchitectureDiff, "hasChanges"> = {
     requests: {
-      added: right.map((item) => ({ ...describe(item), ...summary(item), isCertain: !before.hasUnreadRoutes })).sort(byLabel),
-      gone: left.map((item) => ({ ...describe(item), ...summary(item), isCertain: !after.hasUnreadRoutes })).sort(byLabel),
+      added: right.map((item) => ({ ...describe(item), ...summary(item), isCertain: !before.hasUnreadRoutes, isExposed: isExposed(item, after) })).sort(byLabel),
+      gone: left.map((item) => ({ ...describe(item), ...summary(item), isCertain: !after.hasUnreadRoutes, isExposed: isExposed(item, before) })).sort(byLabel),
       moved: moved.sort((a, b) => byLabel(a.after, b.after)),
       changed: changed.sort(byLabel),
       toRead: toRead.sort(byLabel),
@@ -275,7 +289,8 @@ export function compareSnapshots(before: Snapshot, after: Snapshot, renamed: Map
       }),
     },
     services: { added: services(after, before), gone: services(before, after) },
-    compared: { before: before.requests.length, after: after.requests.length },
+    functionsToRead,
+    compared: { before: before.requests.length, after: after.requests.length, unread: after.requests.filter((item) => item.unread > 0 || item.unreadAround > 0).length },
     // The same limit in both versions is said once, with the numbers of the later one.
     notCompared: [...new Map([...before.limits, ...after.limits].filter((limit) => /\b(not shown|not analysed|[Oo]nly the first is shown)\b/.test(limit)).map((limit) => [limit.replace(/\d+/g, "#"), limit])).values()],
   };
@@ -283,6 +298,9 @@ export function compareSnapshots(before: Snapshot, after: Snapshot, renamed: Map
   return { ...diff, hasChanges: [requests.added, requests.gone, requests.moved, requests.changed, diff.protectionCode, tables.added, tables.gone, tables.moved, tables.renamed, diff.services.added, diff.services.gone].some((list) => list.length > 0) };
 }
 
+/** Reading a table or calling a payment service counts. Sending a measure or checking the shape of data does not. */
+const isExposed = (item: RequestSnapshot, { services }: Snapshot) =>
+  !item.isGuarded && item.touches.some(({ kind, key }) => kind === "table" || kind === "raw-sql" || (kind === "service" && !/^(auth|analytics|monitoring)$/.test(services.find(({ id }) => id === key)?.category ?? "")));
 const describe = (item: RequestSnapshot): RequestName => ({ label: item.label, app: item.app, evidence: { file: item.file, line: item.line } });
 const summary = (item: RequestSnapshot) => ({
   isRead: item.unread === 0 && item.unreadAround === 0,

@@ -5,7 +5,7 @@ import { totalmem } from "node:os";
 import { join, resolve } from "node:path";
 import { compareSnapshots } from "./diff.js";
 import { diffMarkdown } from "./diffMarkdown.js";
-import { diffText, summarise } from "./diffText.js";
+import { diffText, statusOf, summarise } from "./diffText.js";
 import { buildTodo, emptyExplanations, validateExplanations } from "./explain.js";
 import { graphProblem, packGraph, unpackGraph, type PackedGraph } from "./pack.js";
 import { loadViewerAssets, renderHtml } from "./render.js";
@@ -210,7 +210,7 @@ function runDiff(options: Options): number {
     prepareOutput(options);
     const version = ({ name, commit }: Version) => ({ name, commit });
     const limits = [...new Set([...old.limits, ...now.limits])];
-    const written = writeOutput(options, "diff.json", withoutSecrets(`${JSON.stringify({ schemaVersion: 1, tool: { name: "wiredmap", version: TOOL_VERSION }, folder: comparison.folder, from: version(comparison.from), to: version(comparison.to), ...(comparison.split ? { split: comparison.split } : {}), filesChanged: changed, summary: summarise(diff), limits, ...diff }, null, 2)}\n`));
+    const written = writeOutput(options, "diff.json", withoutSecrets(`${JSON.stringify({ schemaVersion: 1, tool: { name: "wiredmap", version: TOOL_VERSION }, folder: comparison.folder, from: version(comparison.from), to: version(comparison.to), ...(comparison.split ? { split: comparison.split } : {}), filesChanged: changed, status: statusOf(diff), summary: summarise(diff), limits, ...diff }, null, 2)}\n`));
 
     const short = ({ name, commit }: Version) => (commit === null ? name : commit.startsWith(name) ? commit.slice(0, 7) : `${name} (${commit.slice(0, 7)})`);
     console.log(`Compared ${short(comparison.from)} with ${short(comparison.to)}${comparison.folder ? `, in ${comparison.folder}` : ""}: ${diff.compared.before} requests before, ${diff.compared.after} after, ${changed === -1 ? "an unknown number of" : changed} file(s) changed.`);
