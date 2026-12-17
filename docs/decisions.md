@@ -22,6 +22,12 @@ A middleware, a guard or a layout runs on a request without being part of what t
 
 Each one keeps the name its framework gives it: middleware, guard, interceptor, pipe, dependency or layout. A guard that a decorator adds under a condition is shown as running for some requests. One that the scan does not find is never reported as removed or absent, because it can be set up in a way the scan does not read.
 
+## A layout is a protection only when it could be one
+
+A layout draws what is around a page, and is also a common place to ask for a session. Counting every layout as a protection raised an alert when a page only changed its frame. Counting none would hide the day when `if (!session) redirect("/login")` goes away.
+
+So a layout counts when its code, or what it runs, holds a name that could be about who may see the page, or when a part of it could not be read. The list of names is wide on purpose: it decides whether someone is told to look, never what is said about the code. The same names tell when a page has to be read.
+
 ## "Always" covers every address, not an example
 
 `/blog/[slug]` answers `/blog/hello` and `/blog/public`. A `matcher` that leaves out `/blog/public` protects the first one only, so trying one example address says too much. The scan compares the whole set of addresses of the route with the set that the matcher accepts, and leaves out those that a more precise route answers. What it cannot settle is shown as running for some requests.

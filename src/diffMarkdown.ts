@@ -1,5 +1,5 @@
 import type { ArchitectureDiff, RequestChange } from "./diff.js";
-import { count, exposedFirst, folderName, group, isAboutProtection, isLoss, isProtection, ROLES, sentence, statusOf, summarise, UNREAD, warningOf } from "./diffText.js";
+import { count, dataChanges, exposedFirst, folderName, group, isAboutLayout, isAboutProtection, isLoss, isProtection, ROLES, sentence, statusOf, summarise, UNREAD, warningOf } from "./diffText.js";
 import type { Evidence } from "./types.js";
 
 /** Past these, items are counted. The JSON file holds them all. */
@@ -59,7 +59,7 @@ export function diffMarkdown(diff: ArchitectureDiff, place: Place): string {
   };
   const { requests, tables, services } = diff;
 
-  const protections = group(requests.changed, isAboutProtection).map((item) => {
+  const around = (item: ReturnType<typeof group>[number]) => {
     const { change, labels, unsure, lines } = item;
     const details = [
       ...(change.was !== undefined && change.now !== undefined ? [change.how === "order" ? `It was ${code(change.was)}, and is now ${code(change.now)}.` : `It was for ${code(change.was)}, and is now for ${code(change.now)}.`] : change.now ? [`It is now for ${code(change.now)}.`] : []),
@@ -67,7 +67,8 @@ export function diffMarkdown(diff: ArchitectureDiff, place: Place): string {
       ...(unsure === 0 ? [] : [change.how === "found" ? `It may not be new: ${UNREAD.before}.` : `It may still run: ${unsure === labels.length ? UNREAD.all : UNREAD.some(unsure)}.`]),
     ];
     return { isLoss: isLoss(change), name: change.name, text: `- ${sentence(change, code)}${change.how === "found" || change.how === "not-found" ? ` ${count(labels.length, "request")}` : ""}: ${names(labels)}  \n  ${details.join(" ")}` };
-  });
+  };
+  const protections = group(requests.changed, isAboutProtection).map(around);
   const request = (side: "before" | "after") => (item: RequestChange): Item => ({
     name: item.label,
     text: `- ${code(item.label)} at ${at(item.evidence, side)}${item.isCertain ? "" : side === "after" ? " (may not be new)" : " (may still exist)"}  \n  ${item.touches.length > 0 ? `Reaches ${names(item.touches)}.` : "No table or service found."} ${item.protections.length > 0 ? `${side === "after" ? "It runs" : "It ran"} behind ${names(item.protections)}.` : "No protection was recognised around it."}${item.isRead ? "" : " Part of its code could not be read."}`,
@@ -96,7 +97,7 @@ export function diffMarkdown(diff: ArchitectureDiff, place: Place): string {
     { title: "Requests that moved", list: requests.moved.map(({ before, after }) => ({ name: after.label, text: `- ${code(before.label)}${before.app === after.app ? ` is now ${code(after.label)}` : ` of ${code(folderName(before.app))} is now ${after.label === before.label ? "" : `${code(after.label)} `}in ${code(folderName(after.app))}`} at ${at(after.evidence)}` })) },
     {
       title: "Data and services reached",
-      list: group(requests.changed, (change) => !isAboutProtection(change))
+      list: dataChanges(requests.changed)
         .sort((a, b) => Number(b.change.how === "found") - Number(a.change.how === "found"))
         .map(({ change, labels, unsure, lines }) => {
           const open = change.how === "found" ? labels.filter((label) => requests.changed.some((item) => item.label === label && item.isExposed)) : [];
@@ -106,6 +107,7 @@ export function diffMarkdown(diff: ArchitectureDiff, place: Place): string {
     { title: "Services", list: [...services.added.map((name) => ({ name, text: `- ${code(name)} is now used` })), ...services.gone.map((name) => ({ name, text: `- ${code(name)} is no longer seen in the code` }))] },
     { title: "Protections and middleware added", isFolded: true, list: protections.filter((item) => !item.isLoss) },
     { title: "Middleware whose code changed", isFolded: true, list: diff.protectionCode.filter((item) => !isProtection(item)).map(changedCode) },
+    { title: "Layouts that changed, in which no check was recognised", isFolded: true, list: group(requests.changed, isAboutLayout).map(around) },
     {
       title: "Tables",
       isFolded: true,
@@ -140,6 +142,7 @@ export function diffMarkdown(diff: ArchitectureDiff, place: Place): string {
     ...some(numbers.servicesGone, `${numbers.servicesGone === 1 ? "Service" : "Services"} no longer seen: ${names(services.gone)}`),
     ...some(numbers.protectionsAdded, `${count(numbers.protectionsAdded, "protection")} added`),
     ...some(numbers.middlewareChanged, `the code of ${count(numbers.middlewareChanged, "middleware", "middlewares")} changed`),
+    ...some(numbers.layoutsChanged, `${count(numbers.layoutsChanged, "layout")} changed`),
     ...some(numbers.tablesChanged, `${count(numbers.tablesChanged, "table")} changed`),
   ];
   const titles = { changes: "What this change does to the app", "to-read": "No change found in what could be compared, but some code to read", "no-changes": "No change found in what could be compared", inconclusive: "Nothing could be compared" };
