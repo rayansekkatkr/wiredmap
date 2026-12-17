@@ -156,7 +156,7 @@ describe("a graph.json that was edited or cut short", () => {
   });
   it("is refused when any field is missing, apart from those a scan can leave out", () => {
     const left = places.filter((place) => !Array.isArray(place.holder) && changed(place, undefined) === null);
-    expect([...new Set(left.map((place) => place.key))].filter((key) => !["detail", "method", "sometimes", "line", "file", "allSteps", "prefixUnknown"].includes(key))).toEqual([]);
+    expect([...new Set(left.map((place) => place.key))].filter((key) => !["detail", "method", "sometimes", "only", "line", "file", "allSteps", "prefixUnknown"].includes(key))).toEqual([]);
   });
   it("is refused when a name is not one the map can draw, or leads nowhere", () => {
     const at = (path: string) => places.find((place) => place.path === path) as Place;
@@ -177,5 +177,25 @@ describe("a login written in an address", () => {
   });
   it("still leaves an address with a port alone", () => {
     for (const address of ["http://localhost:3000/@bob", "https://h.io:8080/a?mail=a@b.c", "https://h.io/a:b@c"]) expect(withoutSecrets(address)).toBe(address);
+  });
+});
+
+describe("a middleware of Express given an address", () => {
+  it("is found around the routes of a router mounted above that address, and around a part of a wider route", () => {
+    const graph = scan({
+      "package.json": '{"dependencies":{"express":"5"}}',
+      "guards.js": "export function requireAdmin(req, res, next) { next(); } export function log(req, res, next) { next(); }",
+      "api.js": "import { Router } from 'express'; export const api = Router(); api.get('/admin/users', (req, res) => res.end()); api.get('/:kind/list', (req, res) => res.end()); api.get('/open', (req, res) => res.end());",
+      "app.js": "import express from 'express'; import { api } from './api.js'; import { log, requireAdmin } from './guards.js'; const app = express(); app.use(log); app.use(['/api/admin', '/api/staff'], requireAdmin); app.use('/api', api); app.get('/api/admin/late', (req, res) => res.end()); app.use('/api/open', requireAdmin); app.use('/files(?!/old)/:name', log); app.get('/files/:name', (req, res) => res.end()); app.listen(1);",
+    });
+    const around = Object.fromEntries(graph.flows.map((flow) => [flow.label, flow.around.map((item) => `${item.label}${item.sometimes ? " sometimes" : ""}`)]));
+    expect(around).toEqual({
+      "GET /api/admin/users": ["use log", "use requireAdmin"],
+      "GET /api/:kind/list": ["use log", "use requireAdmin sometimes"],
+      "GET /api/open": ["use log"],
+      "GET /api/admin/late": ["use log", "use requireAdmin"],
+      "GET /files/:name": ["use log", "use log (2) sometimes"],
+    });
+    expect(graph.routes.find((route) => route.url === "/api/:kind/list")?.handlers[0]?.around[1]?.only?.written).toBe("/api/admin, /api/staff");
   });
 });

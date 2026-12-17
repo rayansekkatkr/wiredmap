@@ -74,6 +74,22 @@ The README on GitHub uses alerts, diagrams and images for two themes, which npm 
 
 People scan code they did not write. A repository can name programs in its Git settings, commit a link that leads out of its folder, or prepare a `.wiredmap` folder that points elsewhere. The scan turns those settings off, does not follow those links, and replaces a file instead of writing through it. Credentials are taken out as the files are written, at one place, so that a new field cannot bring one in.
 
+## Two versions are read in the same way
+
+`wiredmap diff` copies both versions, even the one on disk, to a private temporary folder, scans each copy, and deletes them. Scanning the project in place on one side only would compare a folder that holds `node_modules` and local files with one that does not, and differences in the reading would look like changes. The files of a commit are taken straight from what Git stores. `git checkout`, `git worktree` and `git archive` would change the repository, or run the filters that it names. A project that is large in one version counts as large in both, so that its tests are left out of both or neither.
+
+## The diff reports what is found, not what was done
+
+A scan misses things, so something seen in one version only is "found" or "no longer found". It is never "removed". Each line carries whether the version that does not show it could be read in full. This works both ways: something found for the first time may have been there all along, in a part that could not be read.
+
+What is compared carries no line number. The order in which middlewares, guards and dependencies run is compared, because a guard can rely on what another one prepared. The order of anything else is not. A guard is known by its role and its name, a request by its server, method and address, a table by its package and name. Names are followed through the renames that Git recognises. A function whose name says that it decides who may go on, such as `requireUser`, is followed as well, because many apps protect a route that way. That is a guess from a name, and the diff says so.
+
+The comparison reads every link that the scan found, and not the map. On a request that goes through a lot of code, the map draws the shortest way to each table and leaves the others out, so a new write to a table that was already read could be missing from it.
+
+"Runs for some requests" is not enough to compare two versions, since `/blog/admin` and `/blog/public` are both a part of `/blog/[slug]`. The graph keeps the patterns, and the diff works out whether both choose the same addresses of that route.
+
+Conditions written inside a handler are not compared, because telling a change of rule from a change of style needs a reader. The diff lists the requests whose own code changed instead, under a title that asks for that reading, and does not count them as a change of architecture.
+
 ## The report cannot phone home
 
 The map bundles its libraries and fonts into one file, and a Content-Security-Policy blocks network access. A report people may share should not depend on trusting the tool's authors.

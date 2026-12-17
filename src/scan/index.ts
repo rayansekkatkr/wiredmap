@@ -4,11 +4,12 @@ import { getHeapStatistics } from "node:v8";
 import { version } from "../../package.json";
 import { SCHEMA_VERSION, type Edge, type FileNode, type Framework, type Graph, type ModelNode, type Reach } from "../types.js";
 import { analyzeProject, type AnalysisResult } from "./analyze.js";
-import { discoverFiles, gitInfo, hashContent, listedDependencies, localPackages, packageDependencies } from "./files.js";
+import { type ScanOptions, discoverFiles, gitInfo, hashContent, listedDependencies, localPackages, packageDependencies } from "./files.js";
 import { buildModules, layerFor } from "./modules.js";
 import { classifyFile, findAppDir, findNestedApps, findPagesDir, usesNext } from "./next.js";
 import { analyzePython, classifyPython, type PythonAnalysis } from "./python.js";
 import { generatedClientDirs, isInside, parsePrismaSchema } from "./prismaSchema.js";
+import { packageFinder, TableChoice, TableNames } from "./tables.js";
 import { buildAdjacency, buildFlows, computeFacts, reachableFrom } from "./trace.js";
 
 export const TOOL_VERSION: string = version;
@@ -33,7 +34,13 @@ export class ProjectTooLarge extends Error {
 export interface ScanResult {
   graph: Graph;
   importGraph: Map<string, Set<string>>;
+  /** Where the code of each symbol is written in its file. */
+  code: AnalysisResult["code"];
+  /** Every symbol that runs once these do. */
+  reachedFrom: (entries: string[]) => Set<string>;
 }
+
+export type { ScanOptions } from "./files.js";
 
 /** Adds what the Python reader found, so that the rest of the scan sees one project. */
 function mergePython(analysis: AnalysisResult, python: PythonAnalysis): AnalysisResult {
@@ -51,13 +58,14 @@ function mergePython(analysis: AnalysisResult, python: PythonAnalysis): Analysis
     backgroundEntries: [...analysis.backgroundEntries, ...python.backgroundEntries],
     usedTests: new Set([...analysis.usedTests, ...python.usedTests]),
     limits: [...analysis.limits, ...python.limits],
+    code: new Map([...analysis.code, ...python.code]),
   };
 }
 
-export function scanProject(rootInput: string): ScanResult {
+export function scanProject(rootInput: string, options: ScanOptions = {}): ScanResult {
   const startedAt = Date.now();
   const root = resolve(rootInput);
-  const discovered = discoverFiles(root);
+  const discovered = discoverFiles(root, options);
   // TypeScript keeps about 45 bytes in memory for each byte of source. Better to say so now than to stop halfway.
   const needed = discovered.codeBytes * 45;
   const available = getHeapStatistics().heap_size_limit;
@@ -66,8 +74,11 @@ export function scanProject(rootInput: string): ScanResult {
     throw new ProjectTooLarge(`This project is too large to scan at once: ${discovered.code.length} JavaScript and TypeScript files need about ${Math.round(needed / 1e9)} GB of memory, and ${Math.round(available / 1e9)} GB is available.${apps.length > 0 ? ` Scan one folder at a time, such as ${apps.join(", ")}.` : " Scan one folder at a time."}`, needed);
   }
   const schemas = discovered.prismaSchemas.map((file) => ({ file, source: readFileSync(join(root, file), "utf8") }));
-  const models: ModelNode[] = schemas.flatMap(({ file, source }) => parsePrismaSchema(file, source));
-  const generatedClients = schemas.flatMap(({ file, source }) => generatedClientDirs(file, source));
+  const packageOf = packageFinder(discovered.manifests);
+  const tables = new TableNames(packageOf);
+  const models: ModelNode[] = schemas.flatMap(({ file, source }) => parsePrismaSchema(file, source)).map((model) => tables.add(model));
+  const clients = new Map(schemas.map(({ file, source }) => [file, generatedClientDirs(file, source)]));
+  const generatedClients = [...clients.values()].flat();
   // A committed generated client is not the app's own code.
   const written = discovered.code.filter((path) => !isInside(path, generatedClients));
   discovered.ignoredCount += discovered.code.length - written.length;
@@ -75,8 +86,8 @@ export function scanProject(rootInput: string): ScanResult {
   const dependencies = packageDependencies(root);
   const appDir = findAppDir(discovered.code, usesNext(discovered.code, dependencies.all));
   const pagesDir = usesNext(discovered.code, dependencies.all) ? findPagesDir(discovered.code) : null;
-  const python = analyzePython(root, discovered.python);
-  const analysis = mergePython(analyzeProject(root, discovered.code, models, { appDir, pagesDir, otherRoutes: python.routes, generatedClients, workspacePackages: dependencies.workspace, localPackages: localPackages(root, discovered.manifests), dependencies: new Set([...dependencies.all, ...listedDependencies(root, discovered.manifests)]) }), python);
+  const python = analyzePython(root, discovered.python, tables);
+  const analysis = mergePython(analyzeProject(root, discovered.code, models, { appDir, pagesDir, tables, tableChoice: new TableChoice(packageOf, clients), otherRoutes: python.routes, generatedClients, workspacePackages: dependencies.workspace, localPackages: localPackages(root, discovered.manifests), dependencies: new Set([...dependencies.all, ...listedDependencies(root, discovered.manifests)]) }), python);
   const allCode = [...discovered.code, ...discovered.python];
 
   // Framework conventions are links too: a layout wraps the pages under it.
@@ -195,6 +206,8 @@ export function scanProject(rootInput: string): ScanResult {
   const { commit, repoUrl, changedFiles } = gitInfo(root);
   return {
     importGraph: analysis.importGraph,
+    code: analysis.code,
+    reachedFrom: (entries) => reachableFrom(entries, adjacency),
     graph: {
       schemaVersion: SCHEMA_VERSION,
       tool: { name: "wiredmap", version: TOOL_VERSION },

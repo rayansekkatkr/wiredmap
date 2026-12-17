@@ -17,6 +17,7 @@
 **[Live demo](https://rayansekkatkr.github.io/wiredmap/)** ·
 [Quick start](#quick-start) ·
 [What you get](#what-you-get) ·
+[Compare versions](#compare-two-versions) ·
 [Frameworks](#supported-frameworks) ·
 [Accuracy](#accuracy) ·
 [Limits](#current-limits)
@@ -100,6 +101,39 @@ The scan lists what deserves a second look:
 
 These are leads, not verdicts. An outside client or a link built at runtime is invisible to the scan, so "no proven caller" never means "unused".
 
+### Compare two versions
+
+`wiredmap diff` says what a change does to the app, rather than to its lines: which requests appear or go, which guard or middleware no longer runs around them, and which tables and services they now reach.
+
+```bash
+npx @rayansekkat/wiredmap diff              # What you have not committed yet
+npx @rayansekkat/wiredmap diff main         # Everything since you left main
+npx @rayansekkat/wiredmap diff v1.2 v1.3    # Two releases
+```
+
+```
+Compared HEAD (36fbb11) with working tree: 3 requests before, 4 after, 3 file(s) changed.
+
+Protections and middleware to check
+  ! requireAdmin (middleware) is no longer found around 2 requests: DELETE /orders/:id, PUT /orders/:id
+      it was at src/orders.js:7, 8
+
+Requests added
+  + POST /refunds  src/refunds.js:7
+      MongoDB (Mongoose), Stripe, writes Order; behind requireUser
+
+Services
+  + Stripe
+
+Requests to read: their own code changed, and a condition written there is not compared
+  ~ GET /orders  src/orders.js:5
+```
+
+Moving code to another place or file, and renaming a file or a route parameter, are not reported as changes. The result also goes to `.wiredmap/diff.json`, for a script or a CI job. Your files, your index and your branches are left as they are: both versions are copied to a temporary folder, which is deleted at the end.
+
+> [!IMPORTANT]
+> "No longer found" is not "removed". A protection can be set up in a way the scan does not read, and the diff says so when part of the code could not be read. Treat each line as a place to look, with the file and line to start from.
+
 ## Supported frameworks
 
 | Framework | Routes | What runs around a route | Tables |
@@ -163,7 +197,7 @@ npm run eval:frameworks
 
 The documented routes come from API clients, OpenAPI files, Swagger comments, a Postman collection and README files, not from wiredmap. On the first five projects with such a list, the scan finds three more routes, all of them in the code. Polar documents its public API only, so its other routes are not counted either way. A trace counts as right when it reaches exactly the tables, with exactly the operations, or exactly the services that the source shows. Python imports are also compared with CPython's own parser: both agree on every import of the two FastAPI projects.
 
-A test suite also covers deliberate traps in [`test/fixtures/trap-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file. A second fixture, [`claims-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/claims-app), holds paths that reach a database in ways that are easy to miss. There is one more for each framework, and [`regressions.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/regressions.test.ts), [`campaign.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/campaign.test.ts), [`audit.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/audit.test.ts) and [`review.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/review.test.ts) keep the patterns that a new project once got wrong.
+A test suite also covers deliberate traps in [`test/fixtures/trap-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/trap-app): queries inside strings and comments, a local variable shadowing the database client, computed model access, barrel files, type-only imports, and a committed `.env` file. A second fixture, [`claims-app`](https://github.com/rayansekkatkr/wiredmap/tree/main/test/fixtures/claims-app), holds paths that reach a database in ways that are easy to miss. There is one more for each framework, and [`regressions.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/regressions.test.ts), [`campaign.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/campaign.test.ts), [`audit.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/audit.test.ts), [`review.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/review.test.ts), [`tables.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/tables.test.ts) and [`diff.test.ts`](https://github.com/rayansekkatkr/wiredmap/blob/main/test/diff.test.ts) keep the patterns that a new project once got wrong.
 
 The scanner also ran on more than 150 other open-source repositories, to look for crashes and for requests wrongly said to reach no database. They have no list of right answers, so they are not part of the results above.
 
@@ -197,7 +231,10 @@ Explanations and file paths do end up in `map.html`, so read it before sharing i
 - What a function prepares before it declares a route counts for that route, such as a client or settings read once at startup. A request can then be shown to reach a service that only the startup used.
 - What a table runs on its own is not followed, such as a Mongoose `pre("remove")` hook, a TypeORM subscriber or a database trigger. A model handed to a general function, such as `paginate(User)`, is noted as unknown.
 - "Runs for some requests" means that at least one address of the route escapes the protection, or that the scan could not rule it out. With the `matcher` `/((?!blog/public).*)`, `/blog/[slug]` is one of these routes, because `/blog/public` belongs to it. Conditions written inside the middleware itself are not read.
-- Tables with the same name in several schemas of a monorepo are shown as one.
+- When several schemas of a monorepo have a table of the same name, the one a query uses is told by the client that the code imports, then by the package or folder it is in. When that does not settle it, the map says so.
+- Next.js Server Actions are followed from the pages that use them, but not shown as requests of their own.
+- `diff` compares what runs around a request, in which order and for which addresses, which functions with a name such as `requireUser` its code leads to, and what it reaches. It does not compare a condition written in a handler, such as a test on the owner of a row. Requests whose own code changed are listed for that reason, and so are exported Server Actions. A condition in a deeper function is not listed. A protection can also keep its name and lose its effect, so read those listed as changed.
+- `diff` reads both versions, so it takes about twice as long as a scan. It keeps a copy of both in a temporary folder while it runs.
 - `.vue`, `.svelte` and `.astro` files are not read.
 - A Prisma client passed to other code is followed into parameters typed as a Prisma client. Elsewhere it is noted as unknown.
 - Code registered by name, as with Passport strategies, TypeDI containers or event listeners, is noted as unknown.
@@ -225,6 +262,19 @@ Options:
 - `--out <dir>` sets the output folder. The default is `<path>/.wiredmap`.
 - `--language <code>` sets the language for new explanations. The default is `en`.
 - `--version` prints the version.
+
+`wiredmap diff [from] [to]` compares your last commit with your files as they are, or the commits, branches and tags you give. `--path <folder>` chooses a folder, such as one app of a monorepo, and `--out` works as above. When two branches went separate ways, the comparison starts at their last common commit, so that work done on the other branch is not shown as missing. `--direct` compares them as they are.
+
+In GitHub Actions, `actions/checkout` fetches a single commit by default, so ask for the history to have an earlier version to compare with:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- run: npx -y @rayansekkat/wiredmap diff origin/main HEAD
+```
+
+The command succeeds whether or not there are differences. To decide on them in a script, read `diff.json`.
 
 Exit codes: `0` success, `1` invalid input, `2` usage error.
 
@@ -347,12 +397,18 @@ src/
   explain.ts        Lists missing explanations and validates agent text
   render.ts         Builds the single-file HTML page
   pack.ts           Stores once what several requests share
+  versions.ts       Copies two versions out of Git, without touching the project
+  snapshot.ts       Reduces a scan to what two versions are compared on
+  diff.ts           Compares two versions
+  diffText.ts       Says the result in the terminal
   scan/
     files.ts        Finds files, skips secrets, reads Git information
     next.ts         Next.js conventions and route matching
     server.ts       Express and NestJS routes
     shared.ts       Values kept on the app or the request
     orm.ts          TypeORM and Mongoose rules
+    tables.ts       Tells apart the tables of several services
+    addresses.ts    Compares sets of addresses
     python.ts       FastAPI routes, SQLAlchemy tables and Python links
     pythonTree.ts   Reads the Python syntax tree
     prismaSchema.ts Reads models from Prisma schemas
@@ -375,7 +431,7 @@ scripts/            Publishes the package with that README, and tests it once in
 
 ## Roadmap
 
-- Compare two commits to see what an agent changed in the architecture
+- Show a comparison of two versions on the map
 - Import SARIF from security scanners and show findings on the map
 - Trace Supabase table access
 

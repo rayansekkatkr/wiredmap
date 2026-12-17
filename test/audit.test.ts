@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { buildTodo, emptyExplanations } from "../src/explain";
 import { scanProject } from "../src/scan/index";
 import { withoutSecrets } from "../src/scan/shared";
@@ -253,7 +253,6 @@ describe("explanations that no longer match the code", () => {
 describe("what a scan reads and writes", () => {
   // The program as it is published, built from the current sources.
   const root = join(import.meta.dirname, "..");
-  beforeAll(() => void execFileSync(process.execPath, ["build.mjs"], { cwd: root, stdio: "pipe" }), 60_000);
   const run = (args: string[]) => {
     try {
       return { code: 0, text: execFileSync(process.execPath, [join(root, "dist/cli.js"), ...args], { encoding: "utf8", stdio: "pipe", cwd: root }) };

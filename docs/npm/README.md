@@ -28,6 +28,7 @@ The other commands work the same way, with `npx @rayansekkat/` in front, or on t
 | `wiredmap map [path]` | Scans the project and builds the map |
 | `wiredmap scan [path]` | Writes `graph.json`, and lists what has no explanation yet |
 | `wiredmap render [path]` | Builds `map.html` from the scan and the explanations |
+| `wiredmap diff [from] [to]` | Compares two versions: requests, protections, tables and services. Without a version, your last commit with your files as they are |
 
 `--out <dir>` changes the output folder. `--language <code>` sets the language of new explanations.
 
