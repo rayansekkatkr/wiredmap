@@ -131,6 +131,25 @@ Requests to read: their own code changed, and a condition written there is not c
 
 Moving code to another place or file, and renaming a file or a route parameter, are not reported as changes. The result also goes to `.wiredmap/diff.json`, for a script or a CI job. Your files, your index and your branches are left as they are: both versions are copied to a temporary folder, which is deleted at the end.
 
+#### On each pull request
+
+The [Wiredmap action](https://github.com/rayansekkatkr/wiredmap-action) writes this comparison on pull requests, and keeps it up to date:
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  wiredmap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: rayansekkatkr/wiredmap-action@v1
+```
+
+It reads the code of the pull request without running it, and needs no account or API key.
+
 > [!IMPORTANT]
 > "No longer found" is not "removed". A protection can be set up in a way the scan does not read, and the diff says so when part of the code could not be read. Treat each line as a place to look, with the file and line to start from.
 
@@ -233,7 +252,8 @@ Explanations and file paths do end up in `map.html`, so read it before sharing i
 - "Runs for some requests" means that at least one address of the route escapes the protection, or that the scan could not rule it out. With the `matcher` `/((?!blog/public).*)`, `/blog/[slug]` is one of these routes, because `/blog/public` belongs to it. Conditions written inside the middleware itself are not read.
 - When several schemas of a monorepo have a table of the same name, the one a query uses is told by the client that the code imports, then by the package or folder it is in. When that does not settle it, the map says so.
 - Next.js Server Actions are followed from the pages that use them, but not shown as requests of their own.
-- `diff` compares what runs around a request, in which order and for which addresses, which functions with a name such as `requireUser` its code leads to, and what it reaches. It does not compare a condition written in a handler, such as a test on the owner of a row. Requests whose own code changed are listed for that reason, and so are exported Server Actions. A condition in a deeper function is not listed. A protection can also keep its name and lose its effect, so read those listed as changed.
+- `diff` compares what runs around a request, in which order and for which addresses, which functions with a name such as `requireUser` its code leads to, and what it reaches. It does not compare a condition written in the code, such as a test on the owner of a row. For that reason it lists, to be read, the handlers and exported Server Actions whose own code changed, and the functions behind a request that use a table and changed. A condition in any other function is not listed. A protection can also keep its name and lose its effect, so read those whose code changed.
+- "No protection recognised" goes by roles and names. A public page has none, and a middleware with a name that says nothing, such as `handle`, is not counted as one.
 - `diff` reads both versions, so it takes about twice as long as a scan. It keeps a copy of both in a temporary folder while it runs.
 - `.vue`, `.svelte` and `.astro` files are not read.
 - A Prisma client passed to other code is followed into parameters typed as a Prisma client. Elsewhere it is noted as unknown.
@@ -265,16 +285,9 @@ Options:
 
 `wiredmap diff [from] [to]` compares your last commit with your files as they are, or the commits, branches and tags you give. `--path <folder>` chooses a folder, such as one app of a monorepo, and `--out` works as above. When two branches went separate ways, the comparison starts at their last common commit, so that work done on the other branch is not shown as missing. `--direct` compares them as they are.
 
-In GitHub Actions, `actions/checkout` fetches a single commit by default, so ask for the history to have an earlier version to compare with:
+`--markdown` also writes the result to `diff.md`, with links to the lines on GitHub. This is what the [GitHub Action](#on-each-pull-request) puts on pull requests, and it works in any other CI. Most of them fetch a single commit by default, so ask yours for the whole history to have an earlier version to compare with.
 
-```yaml
-- uses: actions/checkout@v4
-  with:
-    fetch-depth: 0
-- run: npx -y @rayansekkat/wiredmap diff origin/main HEAD
-```
-
-The command succeeds whether or not there are differences. To decide on them in a script, read `diff.json`.
+The command succeeds whether or not there are differences. To decide on them in a script, read `status` in `diff.json`: `changes`, `to-read` when only the code of handlers or functions changed, `no-changes`, or `inconclusive` when no request was found, which says nothing about the project. `summary` holds the numbers.
 
 Exit codes: `0` success, `1` invalid input, `2` usage error.
 
@@ -401,6 +414,7 @@ src/
   snapshot.ts       Reduces a scan to what two versions are compared on
   diff.ts           Compares two versions
   diffText.ts       Says the result in the terminal
+  diffMarkdown.ts   Writes it for a pull request
   scan/
     files.ts        Finds files, skips secrets, reads Git information
     next.ts         Next.js conventions and route matching

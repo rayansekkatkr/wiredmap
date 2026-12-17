@@ -56,7 +56,7 @@ describe("wiredmap diff", { timeout: 60_000 }, () => {
     const dir = repository(SHOP);
     for (const args of [["HEAD", "HEAD"], [], ["HEAD"]]) {
       const { diff, text } = wiredmap(dir, args);
-      expect([args, diff.hasChanges, diff.requests.toRead, diff.filesChanged]).toEqual([args, false, [], 0]);
+      expect([args, diff.hasChanges, diff.requests.toRead, diff.functionsToRead, diff.filesChanged]).toEqual([args, false, [], [], 0]);
       expect(text).toContain("No difference found");
     }
   });
@@ -74,7 +74,7 @@ describe("wiredmap diff", { timeout: 60_000 }, () => {
     edit(dir, "src/guards.js", /\n/g, "\r\n");
     const { diff } = wiredmap(dir, []);
     expect(diff.filesChanged).toBe(3);
-    expect([diff.hasChanges, diff.requests.toRead]).toEqual([false, []]);
+    expect([diff.hasChanges, diff.requests.toRead, diff.functionsToRead]).toEqual([false, [], []]);
   });
   it("finds nothing when files are renamed, or a whole service is", () => {
     const dir = repository(Object.fromEntries(Object.entries(SHOP).map(([path, text]) => [`apps/shop/${path}`, text])));
@@ -85,7 +85,7 @@ describe("wiredmap diff", { timeout: 60_000 }, () => {
     commit(dir);
     git(dir, "mv", "apps/shop", "apps/store");
     const { diff } = wiredmap(dir, ["HEAD~1"]);
-    expect([diff.hasChanges, diff.requests.toRead]).toEqual([false, []]);
+    expect([diff.hasChanges, diff.requests.toRead, diff.functionsToRead]).toEqual([false, [], []]);
   });
 
   it("tells apart two servers that answer the same address with the same code", () => {
@@ -105,7 +105,7 @@ describe("wiredmap diff", { timeout: 60_000 }, () => {
     const { diff, text } = wiredmap(dir, []);
     expect(diff.requests.added.map(({ label, touches, protections }) => ({ label, touches, protections }))).toEqual([{ label: "GET /items", touches: ["MongoDB (Mongoose)", "reads Item"], protections: ["log"] }]);
     expect(diff.requests.gone).toEqual([]);
-    expect(text).toContain("+ GET /items  src/items.js:1");
+    expect(text).toContain("! GET /items  src/items.js:1");
     commit(dir);
     git(dir, "rm", "-q", "src/items.js");
     edit(dir, "src/app.js", /.*items.*\n/g, "");

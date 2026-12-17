@@ -20,6 +20,8 @@ export interface Snapshot {
   hasUnreadRoutes: boolean;
   /** Code of every symbol that runs around a request or checks something, by `file#name`. */
   code: Record<string, string>;
+  /** Functions that requests run and that use data themselves. An owner check is often written there. */
+  functions: { name: string; key: string; evidence: Evidence; requests: string[] }[];
   /** Next.js Server Actions. They answer requests without having an address. */
   actions: { name: string; key: string; file: string; line: number }[];
 }
@@ -68,6 +70,12 @@ export interface RequestSnapshot {
   code: string;
   /** Hash of the code that answers it. */
   body: string;
+  /** Keys in `code` of what answers it. */
+  bodyKeys: string[];
+  /** Whether that code uses data itself. */
+  usesData: boolean;
+  /** Whether something around it, or that it calls, seems to decide who may go on. */
+  isGuarded: boolean;
   touches: Touched[];
   around: Surrounding[];
   /** Those that its code leads to, however deep. */
@@ -101,6 +109,8 @@ const CHECK = new RegExp(
   ].join("|"),
   "i"
 );
+/** These limit how a request is made, not who makes it. */
+const NOT_ABOUT_WHO = /rate_?limit|throttl|csrf/i;
 export const isCheck = (name: string) => CHECK.test(name.split(".").at(-1) as string);
 
 /** `A, B` at the top level of a list of arguments. */
@@ -261,6 +271,9 @@ export function takeSnapshot(scan: ScanResult, root: string): Snapshot {
     aroundEntries.set(entry, found);
     return found;
   };
+  const opensData = (symbol: string) => ends.get(symbol)?.some(({ kind }) => /^(reads-model|writes-model|raw-sql)$/.test(kind)) ?? false;
+  const functions = new Map<string, Snapshot["functions"][number]>();
+  const authServices = new Set(graph.services.filter(({ category }) => category === "auth").map(({ id }) => id));
   const requests = graph.flows.map((flow): RequestSnapshot => {
     const route = routes.get(flow.routeId);
     const handler = handlers.get(`${flow.routeId} ${flow.method ?? ""}`);
@@ -283,6 +296,20 @@ export function takeSnapshot(scan: ScanResult, root: string): Snapshot {
       for (const target of targets) checks.delete(target.slice(target.lastIndexOf("#") + 1));
       return { role: "middleware", name, sometimes: false, evidence: evidenceOf(flow.entry), runs: targets.length > 0 ? runsOf(targets) : [], setup: name === "inline function" ? hash(setup) : setup.replace(/\s+/g, " ") };
     });
+    for (const symbol of reached) {
+      const name = symbol.slice(symbol.lastIndexOf("#") + 1);
+      const key = opensData(symbol) && !isRegion(name) && name !== "<module>" ? codeOf(symbol) : null;
+      if (!key) continue;
+      const known = functions.get(key) ?? { name, key, evidence: evidenceOf(symbol), requests: [] };
+      if (!known.requests.includes(flow.label)) known.requests.push(flow.label);
+      functions.set(key, known);
+    }
+    // `router.get("/", users.list)` says in one line what another function does.
+    const answers = route?.framework === "express" ? [...(next.get(flow.entry) ?? [])].filter((symbol) => !middle.has(symbol)).sort() : [];
+    const touches = touched(reached);
+    const surrounding = [...around.flatMap(surroundings), ...own];
+    const checksAround = [...new Set(around.flatMap(({ entry }) => behind(entry).checks))];
+    const tellsWho = (name: string) => isCheck(name) && !NOT_ABOUT_WHO.test(name);
     return {
       app: route?.app ?? "",
       method: flow.method ?? "",
@@ -294,13 +321,18 @@ export function takeSnapshot(scan: ScanResult, root: string): Snapshot {
       entry: withoutPlace(flow.entry),
       ...evidenceOf(flow.entry),
       code: hash(pieces(flow.entry).join("\n")),
-      // `router.get("/", users.list)` says in one line what another function does.
-      body: hash((route?.framework === "express" ? [...pieces(flow.entry).slice(-1), ...[...(next.get(flow.entry) ?? [])].filter((symbol) => !middle.has(symbol)).flatMap(pieces).sort()] : pieces(flow.entry)).join("\n")),
-      touches: touched(reached),
-      around: [...around.flatMap(surroundings), ...own],
+      body: hash((route?.framework === "express" ? [...pieces(flow.entry).slice(-1), ...answers.flatMap(pieces).sort()] : pieces(flow.entry)).join("\n")),
+      bodyKeys: [flow.entry, ...answers].flatMap((symbol) => codeOf(symbol) ?? []),
+      usesData: [flow.entry, ...answers].some(opensData),
+      isGuarded:
+        surrounding.some(({ role, name }) => tellsWho(name) || (role === "guard" && !NOT_ABOUT_WHO.test(name))) ||
+        [...checksAround, ...checks.keys(), ...own.flatMap(({ runs }) => runs.map((key) => key.slice(key.lastIndexOf("#") + 1)))].some(tellsWho) ||
+        touches.some(({ key }) => authServices.has(key)),
+      touches,
+      around: surrounding,
       checks: [...checks.values()].sort((a, b) => (a.name < b.name ? -1 : 1)),
       unread: flow.unknowns.length,
-      checksAround: [...new Set(around.flatMap(({ entry }) => behind(entry).checks))],
+      checksAround,
       unreadAround: around.filter(({ entry }) => behind(entry).isUnread).length,
     };
   });
@@ -315,6 +347,7 @@ export function takeSnapshot(scan: ScanResult, root: string): Snapshot {
   return {
     requests,
     files: graph.files.map((file) => file.path),
+    functions: [...functions.values()],
     actions,
     // A table that only a test declares is not one of the project.
     tables: graph.models.filter((model) => !tests.has(model.file)).map(({ id, app, name, table, fieldCount, file, line }) => ({ key: tableKeys.get(id) as string, app, name: plainName(name), table, fieldCount, file, line })),
