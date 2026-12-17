@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wiredmap: see what a pull request changes in your app</title>
+<meta name="description" content="Wiredmap compares two versions of a Next.js, Express, NestJS or FastAPI app and shows which routes, protections, tables and services changed, with the file and line for each. Free and open source.">
+<link rel="canonical" href="https://rayansekkatkr.github.io/wiredmap/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Wiredmap">
+<meta property="og:title" content="Wiredmap: see what a pull request changes in your app">
+<meta property="og:description" content="Which routes, protections, tables and services changed, with the file and line for each.">
+<meta property="og:url" content="https://rayansekkatkr.github.io/wiredmap/">
+<meta property="og:image" content="https://rayansekkatkr.github.io/wiredmap/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A request drawn as a wire that no longer goes through requireAdmin">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/barlow-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Wiredmap",
+  "description": "Compares two versions of a Next.js, Express, NestJS or FastAPI app and shows which routes, protections, tables and services changed, with the file and line for each.",
+  "url": "https://rayansekkatkr.github.io/wiredmap/",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Windows, macOS, Linux",
+  "softwareRequirements": "Node.js 20 or later",
+  "license": "https://github.com/rayansekkatkr/wiredmap/blob/main/LICENSE",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "author": { "@type": "Person", "name": "Rayan Sekkat", "url": "https://github.com/rayansekkatkr" },
+  "sameAs": [
+    "https://github.com/rayansekkatkr/wiredmap",
+    "https://github.com/marketplace/actions/wiredmap",
+    "https://www.npmjs.com/package/@rayansekkat/wiredmap"
+  ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top">
+  <a class="name" href="./">wiredmap</a>
+  <nav aria-label="Main">
+    <a href="#install">Install</a>
+    <a href="demo/">Live map</a>
+    <a href="https://github.com/rayansekkatkr/wiredmap">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="hero">
+    <div class="pitch">
+      <h1>Wiredmap shows what a pull request does to your app</h1>
+      <p>A diff shows which lines changed. Wiredmap tells you what that means: which routes appear or go, which guard no longer runs around them, and which tables and services they now reach. Each point comes with its file and line.</p>
+      <p>For Next.js, Express, NestJS and FastAPI. Free, open source, and no AI involved in the analysis.</p>
+      <p class="actions">
+        <a class="button" href="#install">Add it to your pull requests</a>
+        <a href="https://github.com/rayansekkatkr/wiredmap-action/pull/2">See it on a real one</a>
+      </p>
+    </div>
+
+    <figure class="board">
+      <fieldset>
+        <legend class="hidden">Version of the example shop</legend>
+        <input type="radio" name="version" id="before"><label for="before">Before</label>
+        <input type="radio" name="version" id="after" checked><label for="after">After the pull request</label>
+      </fieldset>
+      <svg viewBox="0 0 460 414" role="img" aria-labelledby="figure-title">
+        <title id="figure-title">Before, DELETE /orders/:id goes through requireUser, then requireAdmin, then writes the Order table. After, requireAdmin is no longer on its way, and a new route, POST /refunds, reaches Stripe and the Order table.</title>
+        <defs>
+          <marker id="tip-logic" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10z" fill="var(--logic)"/></marker>
+          <marker id="tip-api" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10z" fill="var(--api)"/></marker>
+        </defs>
+
+        <g class="wire api"><path d="M115 56V96"/></g>
+        <g class="wire logic only-before"><path d="M115 150V196"/><path d="M115 250V348"/></g>
+        <g class="wire logic only-after"><path class="draw" pathLength="1" d="M28 150V348"/></g>
+        <g class="wire only-after"><path class="api draw" pathLength="1" d="M345 56V96"/><path class="logic draw" pathLength="1" d="M372 150V348"/><path class="logic draw" pathLength="1" d="M300 150C300 290 196 250 196 348"/></g>
+
+        <g class="box api"><rect x="5" y="4" width="220" height="52" rx="4"/><text class="code" x="19" y="36">DELETE /orders/:id</text></g>
+        <g class="box api only-after"><rect x="245" y="4" width="210" height="52" rx="4"/><text class="code" x="259" y="36">POST /refunds</text></g>
+        <g class="box logic"><rect x="5" y="98" width="450" height="52" rx="4"/><text x="19" y="121">requireUser</text><text class="small" x="19" y="139">guards.js</text></g>
+        <g class="box logic guard"><rect x="46" y="198" width="179" height="52" rx="4"/><text x="60" y="221">requireAdmin</text><text class="small only-before" x="60" y="239">guards.js</text><text class="small only-after" x="60" y="239">no longer on the way</text></g>
+        <g class="box data"><rect x="5" y="350" width="220" height="56" rx="4"/><text x="19" y="375">Order</text><text class="small" x="19" y="394">table</text></g>
+        <g class="box service only-after"><rect x="245" y="350" width="210" height="56" rx="4"/><text x="259" y="375">Stripe</text><text class="small" x="259" y="394">outside service</text></g>
+
+        <g class="tag only-before"><rect x="97" y="288" width="36" height="22" rx="3"/><text x="115" y="303">L8</text></g>
+        <g class="tag only-after"><rect x="10" y="288" width="36" height="22" rx="3"/><text x="28" y="303">L7</text></g>
+        <g class="tag only-after"><rect x="354" y="288" width="36" height="22" rx="3"/><text x="372" y="303">L8</text></g>
+      </svg>
+      <figcaption>
+        <span class="only-before">Only an admin can delete an order.</span>
+        <span class="only-after">Any signed-in user can now delete an order, and a new route moves money.</span>
+      </figcaption>
+    </figure>
+  </section>
+
+  <section class="report">
+    <div>
+      <h2>The comment it leaves</h2>
+      <p>This is what Wiredmap wrote on that pull request. When new commits arrive, it updates the same comment. When there is nothing to review, it stays quiet.</p>
+      <p>It points at lines and leaves the verdict to you. “No longer found” means the scan does not see it any more. It never claims that a protection was removed.</p>
+      <p><a href="https://github.com/rayansekkatkr/wiredmap-action/pull/2">Open the pull request</a></p>
+    </div>
+    <blockquote cite="https://github.com/rayansekkatkr/wiredmap-action/pull/2">
+      <h3>What this change does to the app</h3>
+      <p><strong>1 protection to check</strong>, <strong>1 handler to read</strong>, 1 request added, new service: <code>Stripe</code></p>
+      <h4>Protections and middleware to check</h4>
+      <p><code>requireAdmin</code> (middleware) is no longer found around 2 requests: <code>DELETE /orders/:id</code>, <code>PUT /orders/:id</code><br>It was at <code>src/orders.js:7, 8</code>.</p>
+      <h4>Code to read yourself</h4>
+      <p><code>GET /orders</code> at <code>src/orders.js:5</code></p>
+      <h4>Requests added</h4>
+      <p><code>POST /refunds</code> at <code>src/refunds.js:7</code><br>Reaches <code>MongoDB (Mongoose)</code>, <code>Stripe</code>, <code>writes Order</code>. It runs behind <code>requireUser</code>.</p>
+    </blockquote>
+  </section>
+
+  <section id="install" class="install">
+    <h2>Install Wiredmap</h2>
+    <div class="ways">
+      <div>
+        <h3>On each pull request</h3>
+        <p>Save this as <code>.github/workflows/wiredmap.yml</code>. The <a href="https://github.com/marketplace/actions/wiredmap">Wiredmap action</a> needs no account and no API key.</p>
+        <pre tabindex="0"><code>name: Wiredmap
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  wiredmap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: rayansekkatkr/wiredmap-action@v1</code></pre>
+      </div>
+      <div>
+        <h3>On your computer</h3>
+        <p>You need Node.js 20 or later, even to scan a Python project.</p>
+        <p>Compare your branch with <code>main</code>:</p>
+        <pre tabindex="0"><code>npx @rayansekkat/wiredmap diff main</code></pre>
+        <p>Draw a map of the whole app, then open <code>.wiredmap/map.html</code>:</p>
+        <pre tabindex="0"><code>npx @rayansekkat/wiredmap map .</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="map">
+    <div>
+      <h2>A map of the whole app</h2>
+      <p>Pick a page or an API route and follow the path its code takes, down to the tables and services it reaches. A solid wire is proven by a line of code. A dashed one is only possible, and the map says so.</p>
+      <p><a href="demo/">Open the live map</a> of a Next.js site with 66 files. Nothing to install.</p>
+    </div>
+    <a class="shot" href="demo/"><img src="request-flow.png" width="2560" height="1600" loading="lazy" alt="Map of POST /api/contact: it validates its input with zod, builds an email and sends it through Resend, with a line number on each wire"></a>
+  </section>
+
+  <section>
+    <h2>What it reads</h2>
+    <div class="scroll" tabindex="0" role="region" aria-label="Supported frameworks">
+      <table>
+        <thead><tr><th scope="col">Framework</th><th scope="col">Routes</th><th scope="col">What runs around them</th><th scope="col">Tables</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Next.js</th><td>Pages and API routes, in the App Router and the Pages Router</td><td>Layouts, and middleware or proxy with its matcher</td><td>Prisma, TypeORM, Mongoose</td></tr>
+          <tr><th scope="row">Express</th><td>Routers, at any depth</td><td>Middleware</td><td>Prisma, TypeORM, Mongoose</td></tr>
+          <tr><th scope="row">NestJS</th><td>Controllers</td><td>Guards, interceptors, pipes and middleware</td><td>Prisma, TypeORM, Mongoose</td></tr>
+          <tr><th scope="row">FastAPI</th><td>Routers, at any depth</td><td>Middleware and shared dependencies</td><td>SQLAlchemy, SQLModel</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Other databases and outside services, such as Redis, Supabase, Stripe or OpenAI, appear as services.</p>
+  </section>
+
+  <section class="answers">
+    <h2>Before you add it</h2>
+    <dl>
+      <div><dt>Does it run my code?</dt><dd>No. It reads the files and never installs or runs anything from your project.</dd></div>
+      <div><dt>Does my code leave my machine?</dt><dd>No. The analysis runs on your computer or on your GitHub runner. The action only calls npm, to install Wiredmap, and GitHub, to write the comment.</dd></div>
+      <div><dt>Is it a security scanner?</dt><dd>No. It shows what changed around your routes and data, and a person decides if that is fine.</dd></div>
+      <div><dt>What can it miss?</dt><dd>It does not compare a condition written inside a handler, such as a test on the owner of a row. It lists that handler for you to read. Protections set up in an unusual way can also escape it. The <a href="https://github.com/rayansekkatkr/wiredmap#current-limits">full list of limits</a> is public.</dd></div>
+      <div><dt>What about pull requests from forks?</dt><dd>GitHub gives them a token that can only read, so the report goes to the summary of the job and not to a comment.</dd></div>
+    </dl>
+  </section>
+</main>
+
+<footer>
+  <p>Wiredmap is made by <a href="https://github.com/rayansekkatkr">Rayan Sekkat</a> and released under the MIT license.</p>
+  <ul>
+    <li><a href="https://github.com/rayansekkatkr/wiredmap">Source code</a></li>
+    <li><a href="https://github.com/marketplace/actions/wiredmap">GitHub Marketplace</a></li>
+    <li><a href="https://www.npmjs.com/package/@rayansekkat/wiredmap">npm</a></li>
+    <li><a href="https://github.com/rayansekkatkr/wiredmap/issues">Report a problem</a></li>
+  </ul>
+</footer>
+<script>
+  // Shows the change once. Without this script, or with reduced motion, the page opens on the result.
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const before = document.getElementById("before");
+    before.checked = true;
+    setTimeout(() => { if (before.checked && !document.activeElement.closest?.("fieldset")) document.getElementById("after").checked = true; }, 1600);
+  }
+</script>
+</body>
+</html>
