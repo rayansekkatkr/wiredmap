@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ts } from "ts-morph";
 import type { ScanResult } from "./scan/index.js";
 import type { AroundRef, Coverage, Edge, Evidence, Framework, RouteHandler, ServiceCategory } from "./types.js";
 
@@ -47,6 +48,10 @@ export interface Surrounding {
   runs: string[];
   /** What it is given where it is put in place, such as `AuthGuard("jwt")`. */
   setup: string;
+  /** For a layout: the words of its own code that could be about who may go on. */
+  gates?: string[];
+  /** For a layout: true when nothing in it seems to decide who may go on, and all of it could be read. */
+  onlyDraws?: boolean;
 }
 /** A function that the request goes through and whose name says that it checks something. */
 export interface CheckCall {
@@ -74,6 +79,8 @@ export interface RequestSnapshot {
   bodyKeys: string[];
   /** Whether that code uses data itself. */
   usesData: boolean;
+  /** For a page: the words of its own code that could be about who may go on. */
+  gates: string[];
   /** Whether something around it, or that it calls, seems to decide who may go on. */
   isGuarded: boolean;
   touches: Touched[];
@@ -112,6 +119,28 @@ const CHECK = new RegExp(
 /** These limit how a request is made, not who makes it. */
 const NOT_ABOUT_WHO = /rate_?limit|throttl|csrf/i;
 export const isCheck = (name: string) => CHECK.test(name.split(".").at(-1) as string);
+
+/** Next.js functions that stop a request or read who sends it. */
+const STOPS = new Set(["redirect", "permanentRedirect", "forbidden", "unauthorized", "cookies"]);
+const ABOUT_WHO = new Set(["auth", "authenticated", "authorized", "session", "user", "admin", "login", "signin", "permission", "permissions", "protected", "guard", "gate"]);
+/** Names that code uses. What a page says, its texts and its comments are no names. */
+function namesUsed(text: string): string[] {
+  const found = new Set<string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isIdentifier(node) && !(ts.isJsxAttribute(node.parent) && node.parent.name === node) && !(ts.isPropertyAssignment(node.parent) && node.parent.name === node)) found.add(node.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile("piece.tsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX));
+  return [...found];
+}
+/**
+ * Words of a page or a layout that could be about who may see it. Too many is better than too few:
+ * they decide whether a reader is told to look, and never what is said about it.
+ */
+export const gatesIn = (text: string) =>
+  namesUsed(text)
+    .filter((word) => STOPS.has(word) || isCheck(word) || word.replace(/([a-z\d])([A-Z])/g, "$1 $2").toLowerCase().split(/[\s_$]+/).some((part) => ABOUT_WHO.has(part)))
+    .sort();
 
 /** `A, B` at the top level of a list of arguments. */
 function splitArguments(text: string): string[] {
@@ -196,14 +225,22 @@ export function takeSnapshot(scan: ScanResult, root: string): Snapshot {
     if (state === "proven" && to.includes("#") && /^(calls|references|instantiates|reexports)$/.test(kind)) (next.get(from) ?? next.set(from, new Set()).get(from))?.add(to);
   }
   /** What these run, up to three functions away. Further on is the rest of the project, which says little about them. */
-  const runsOf = (entries: string[]) => {
+  const reachOf = (entries: string[]) => {
     const found = new Set(entries);
     let edge = entries;
     for (let step = 0; step < 3; step++) {
       edge = edge.flatMap((symbol) => [...(next.get(symbol) ?? [])]).filter((symbol) => !found.has(symbol));
       for (const symbol of edge) found.add(symbol);
     }
-    return [...new Set([...found].filter((symbol) => !symbol.endsWith("#<module>") || entries.includes(symbol)).flatMap((symbol) => codeOf(symbol) ?? []))].sort();
+    return [...found].filter((symbol) => !symbol.endsWith("#<module>") || entries.includes(symbol));
+  };
+  const runsOf = (entries: string[]) => [...new Set(reachOf(entries).flatMap((symbol) => codeOf(symbol) ?? []))].sort();
+  /** A layout draws the page around another, and can also be where a session is asked for. */
+  const layout = (entry: string): Surrounding => {
+    const gates = gatesIn(pieces(entry).join("\n"));
+    const others = reachOf([entry]).filter((symbol) => symbol !== entry);
+    const isAsking = others.some((symbol) => isCheck(symbol.slice(symbol.lastIndexOf("#") + 1)) || gatesIn(pieces(symbol).join("\n")).some((word) => STOPS.has(word) || isCheck(word)));
+    return { role: "layout", name: fileOf(entry), sometimes: false, evidence: evidenceOf(entry), runs: runsOf([entry]), setup: "", gates, onlyDraws: gates.length === 0 && !isAsking && !behind(entry).isUnread };
   };
   const known = new Map<string, Surrounding[]>();
   const surroundings = ({ entry, role, sometimes = false, only }: AroundRef): Surrounding[] => {
@@ -213,7 +250,7 @@ export function takeSnapshot(scan: ScanResult, root: string): Snapshot {
     const symbol = entry.slice(entry.lastIndexOf("#") + 1);
     const make = (name: string, setup: string, runs: string[]): Surrounding => ({ role, name, sometimes, ...(only ? { only } : {}), evidence: evidenceOf(entry), runs, setup });
     let result: Surrounding[];
-    if (role === "layout") result = [make(fileOf(entry), "", runsOf([entry]))];
+    if (role === "layout") result = [layout(entry)];
     // Next.js knows one such file, whatever its function is called, and `proxy.ts` is its new name.
     else if (role === "middleware" && /^(src\/)?(middleware|proxy)\.[jt]s$/.test(fileOf(entry))) result = [make("middleware", "", runsOf([entry]))];
     else if (!isRegion(symbol)) result = [make(symbol === "default" ? (fileOf(entry).split("/").pop() as string) : symbol, "", runsOf([entry]))];
@@ -324,6 +361,7 @@ export function takeSnapshot(scan: ScanResult, root: string): Snapshot {
       body: hash((route?.framework === "express" ? [...pieces(flow.entry).slice(-1), ...answers.flatMap(pieces).sort()] : pieces(flow.entry)).join("\n")),
       bodyKeys: [flow.entry, ...answers].flatMap((symbol) => codeOf(symbol) ?? []),
       usesData: [flow.entry, ...answers].some(opensData),
+      gates: route?.kind === "page" ? gatesIn(pieces(flow.entry).join("\n")) : [],
       isGuarded:
         surrounding.some(({ role, name }) => tellsWho(name) || (role === "guard" && !NOT_ABOUT_WHO.test(name))) ||
         [...checksAround, ...checks.keys(), ...own.flatMap(({ runs }) => runs.map((key) => key.slice(key.lastIndexOf("#") + 1)))].some(tellsWho) ||

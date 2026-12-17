@@ -33,14 +33,18 @@ export const UNREAD = {
   all: "this code could not be read in full",
   some: (number: number) => `the code of ${number} of them could not be read in full`,
 };
-export const isAboutProtection = (change: Change) => change.about === "protection" || change.about === "check";
+export const isAboutProtection = (change: Change) => (change.about === "protection" || change.about === "check") && !change.onlyDraws;
+/** A layout that only draws what is around a page. */
+export const isAboutLayout = (change: Change) => change.onlyDraws === true;
+const isAboutData = (change: Change) => !isAboutProtection(change) && !isAboutLayout(change);
+export const dataChanges = (requests: ChangedRequest[]) => group(requests, isAboutData);
 export const isLoss = (change: Change) => change.how !== "found" && change.how !== "always";
 export const folderName = (app: string) => app || "the root";
 
 /** The numbers that say at a glance what a change does. A guard that is gone from ten requests counts once. */
 export function summarise(diff: ArchitectureDiff) {
   const { requests, tables, services } = diff;
-  const accesses = (how: Change["how"]) => group(requests.changed, (change) => !isAboutProtection(change) && change.how === how).length;
+  const accesses = (how: Change["how"]) => dataChanges(requests.changed).filter(({ change }) => change.how === how).length;
   return {
     protectionsToCheck: group(requests.changed, (change) => isAboutProtection(change) && isLoss(change)).length,
     /** New requests that reach data or a service, with nothing around them that seems to decide who may call them. */
@@ -58,14 +62,15 @@ export function summarise(diff: ArchitectureDiff) {
     protectionsChanged: diff.protectionCode.filter(isProtection).length,
     /** Such as a pipe or a logger. */
     middlewareChanged: diff.protectionCode.filter((item) => !isProtection(item)).length,
+    layoutsChanged: new Set(requests.changed.flatMap((request) => request.changes.filter(isAboutLayout).map((change) => change.name))).size,
     tablesChanged: tables.added.length + tables.gone.length + tables.moved.length + tables.renamed.length,
     servicesAdded: services.added.length,
     servicesGone: services.gone.length,
   };
 }
 
-/** Whether something decides who may go on, as far as its role and its name tell. The others parse, log or draw. */
-export const isProtection = ({ role, name }: ArchitectureDiff["protectionCode"][number]) => role === "guard" || role === "check" || isCheck(name) || (role === "middleware" && name === "middleware");
+/** Whether something decides who may go on, as far as its role and its name tell. The others parse or log. A layout is only here when a check in it changed. */
+export const isProtection = ({ role, name }: ArchitectureDiff["protectionCode"][number]) => role === "guard" || role === "check" || role === "layout" || isCheck(name) || (role === "middleware" && name === "middleware");
 
 /** `inconclusive` is for a project where no request is found: that nothing differs then says nothing about it. */
 export type Status = "changes" | "to-read" | "no-changes" | "inconclusive";
@@ -122,7 +127,7 @@ export function diffText(diff: ArchitectureDiff): string[] {
   const protections = group(requests.changed, isAboutProtection);
   const lost = protections.filter(({ change }) => isLoss(change));
   const write = ({ change, labels, unsure, place }: (typeof protections)[number]): string[] => [
-    `${isLoss(change) ? "!" : "+"} ${sentence(change)}${change.how === "found" || change.how === "not-found" ? ` ${count(labels.length, "request")}` : ""}: ${list(labels)}`,
+    `${!isLoss(change) ? "+" : isAboutLayout(change) ? "-" : "!"} ${sentence(change)}${change.how === "found" || change.how === "not-found" ? ` ${count(labels.length, "request")}` : ""}: ${list(labels)}`,
     ...(change.was !== undefined && change.now !== undefined ? [change.how === "order" ? `    it was ${change.was}, and is now ${change.now}` : `    it was for ${change.was}, and is now for ${change.now}`] : change.now ? [`    it is now for ${change.now}`] : []),
     `    ${change.in === "before" ? "it was at" : "see"} ${place}`,
     ...(unsure === 0 ? [] : change.how === "found" ? [`    it may not be new: ${UNREAD.before}`] : [`    it may still run: ${unsure === labels.length ? UNREAD.all : UNREAD.some(unsure)}`]),
@@ -146,11 +151,12 @@ export function diffText(diff: ArchitectureDiff): string[] {
 
   section(
     "Data and services reached",
-    group(requests.changed, (change) => !isAboutProtection(change)).flatMap(({ change, labels, unsure, place }) => [
+    dataChanges(requests.changed).flatMap(({ change, labels, unsure, place }) => [
       `${change.how === "found" ? "+" : "-"} ${sentence(change)}: ${list(labels)}`,
       `    ${change.in === "before" ? "it was at" : "see"} ${place}${unsure === 0 ? "" : change.how === "found" ? ", and it may not be new" : ", and it may still happen"}`,
     ])
   );
+  section("Layouts that changed, in which no check was recognised", group(requests.changed, isAboutLayout).flatMap(write));
   const table = ({ name, app }: { name: string; app: string }) => (app ? `${name} (${app})` : name);
   section("Tables", [
     ...tables.added.map((item) => `+ ${table(item)}  ${at(item.evidence)}`),
