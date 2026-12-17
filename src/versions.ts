@@ -109,8 +109,9 @@ export class Copies {
     };
     const full = wanted.filter(({ path, size }) => isNeeded(path) && !(SETTINGS.test(path) && size > MOST_SETTINGS));
     const contents = new Set(full.map(({ path }) => path));
-    // The scanner looks at whether an imported picture or style exists, never at what it holds.
-    for (const { path } of wanted) if (!contents.has(path)) put(path, (target) => writeFileSync(target, "", { flag: "wx", mode: 0o600 }));
+    // The scanner looks at whether an imported picture or style exists, never at what it holds. The name that Git
+    // gives to its content takes its place, so that two versions of it differ without any of them being read.
+    for (const { path, object } of wanted) if (!contents.has(path)) put(path, (target) => writeFileSync(target, object, { flag: "wx", mode: 0o600 }));
     // A copy keeps the permissions of the file, which would count as a difference with what Git gives.
     if (version.commit === null) {
       for (const { path } of full)
@@ -127,11 +128,27 @@ export class Copies {
 
   /** Files on disk: those Git follows, changed or not, and new ones it does not ignore. */
   private current(): Entry[] {
-    const { top } = this.comparison;
+    const { top, from } = this.comparison;
     const listed = git(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
     if (listed === null) throw new VersionError("Git could not list the files of this repository.");
     const inProject = folderCheck(top);
-    return [...new Set(splitNul(listed))].filter((path) => isSafeName(path) && inProject(path) && isRegularFile(join(top, path))).map((path) => ({ path, size: lstatSync(join(top, path)).size, object: "" }));
+    // Git compares the files on disk, because it knows how their lines end and which of them a filter such as LFS stores elsewhere.
+    const since = (args: string[]) => {
+      // With names only, Git also lists files that were saved again without a change. Those have no line added or removed.
+      const changed = git(top, ["diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", ...args]);
+      return changed === null ? null : new Set(splitNul(changed).filter((line) => !line.startsWith("0\t0\t")).map((line) => line.replace(/^\S+\t\S+\t/, "")));
+    };
+    const same = new Map<string, string>();
+    const sinceIndex = since([]);
+    if (sinceIndex) {
+      for (const line of splitNul(git(top, ["ls-files", "-z", "--stage"]))) {
+        const [, object = "", path = ""] = line.match(/^\d+ ([0-9a-f]+) 0\t([^]*)$/) ?? [];
+        if (path && !sinceIndex.has(path)) same.set(path, object);
+      }
+    }
+    const sinceCommit = from.commit === null ? null : since([from.commit]);
+    if (sinceCommit) for (const { path, object } of this.committed(from.commit as string)) if (!sinceCommit.has(path)) same.set(path, object);
+    return [...new Set(splitNul(listed))].filter((path) => isSafeName(path) && inProject(path) && isRegularFile(join(top, path))).map((path) => ({ path, size: lstatSync(join(top, path)).size, object: same.get(path) ?? `changed: ${path}` }));
   }
   private committed(commit: string): Entry[] {
     const listed = git(this.comparison.top, ["ls-tree", "-r", "-z", "-l", "--full-tree", commit]);
@@ -193,5 +210,6 @@ export class Copies {
 interface Entry {
   path: string;
   size: number;
+  /** The name that Git gives to its content, when it is the same as in a commit. */
   object: string;
 }

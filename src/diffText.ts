@@ -1,4 +1,4 @@
-import type { ArchitectureDiff, Change, ChangedRequest, RequestChange, RequestName } from "./diff.js";
+import type { ArchitectureDiff, Change, ChangedRequest, RequestChange } from "./diff.js";
 import type { Evidence } from "./types.js";
 
 /** Past this many, requests are counted instead of listed. The JSON file holds them all. */
@@ -13,6 +13,8 @@ const ROLES: Record<string, string> = { middleware: "middleware", layout: "layou
 function sentence(change: Change): string {
   const role = change.role ? ` (${ROLES[change.role]})` : "";
   if (change.about === "protection") {
+    if (change.how === "order") return `What runs before the code runs in another order`;
+    if (change.how === "other-addresses") return `${change.name}${role} runs for some addresses only, and they are not the same`;
     if (change.how === "sometimes") return `${change.name}${role} now runs for some requests only`;
     if (change.how === "always") return `${change.name}${role} now runs for every request`;
     return change.how === "found" ? `${change.name}${role} now runs around` : `${change.name}${role} is no longer found around`;
@@ -27,7 +29,7 @@ function group(requests: ChangedRequest[], about: (change: Change) => boolean) {
   const groups = new Map<string, { change: Change; labels: string[]; lines: Set<number>; unsure: number }>();
   for (const request of requests) {
     for (const change of request.changes.filter(about)) {
-      const key = `${sentence(change)} ${change.in} ${change.evidence.file}`;
+      const key = `${sentence(change)} ${change.was} ${change.now} ${change.in} ${change.evidence.file}`;
       const known = groups.get(key) ?? { change, labels: [], lines: new Set<number>(), unsure: 0 };
       known.labels.push(request.label);
       known.lines.add(change.evidence.line);
@@ -50,10 +52,11 @@ export function diffText(diff: ArchitectureDiff): string[] {
 
   const isAboutProtection = (change: Change) => change.about === "protection" || change.about === "check";
   const protections = group(requests.changed, isAboutProtection);
-  const isLoss = ({ change }: (typeof protections)[number]) => change.how === "not-found" || change.how === "sometimes";
+  const isLoss = ({ change }: (typeof protections)[number]) => change.how !== "found" && change.how !== "always";
   const lost = protections.filter(isLoss);
   const write = ({ change, labels, unsure, place }: (typeof protections)[number]): string[] => [
-    `${change.how === "not-found" || change.how === "sometimes" ? "!" : "+"} ${sentence(change)}${change.how === "sometimes" || change.how === "always" ? "" : ` ${count(labels.length, "request")}`}: ${list(labels)}`,
+    `${isLoss({ change, labels, unsure, place }) ? "!" : "+"} ${sentence(change)}${change.how === "found" || change.how === "not-found" ? ` ${count(labels.length, "request")}` : ""}: ${list(labels)}`,
+    ...(change.was !== undefined && change.now !== undefined ? [change.how === "order" ? `    it was ${change.was}, and is now ${change.now}` : `    it was for ${change.was}, and is now for ${change.now}`] : change.now ? [`    it is now for ${change.now}`] : []),
     `    ${change.in === "before" ? "it was at" : "see"} ${place}`,
     ...(unsure === 0 ? [] : change.how === "found" ? ["    it may not be new: the earlier version could not be read in full"] : [`    it may still run: ${unsure === labels.length ? "this code" : `the code of ${unsure} of them`} could not be read in full`]),
   ];
@@ -70,8 +73,8 @@ export function diffText(diff: ArchitectureDiff): string[] {
   ];
   section("Requests added", requests.added.flatMap(request("+")));
   section("Requests no longer found", requests.gone.flatMap(request("-")));
-  const twins = (a: RequestName, b: RequestName) => a.label === b.label;
-  section("Requests at another address", requests.moved.filter(({ before, after }) => !twins(before, after)).map(({ before, after }) => `~ ${before.label} is now ${after.label}  ${at(after.evidence)}`));
+  const folder = (app: string) => app || "the root";
+  section("Requests that moved", requests.moved.map(({ before, after }) => `~ ${before.label}${before.app === after.app ? ` is now ${after.label}` : ` of ${folder(before.app)} is now ${after.label === before.label ? "" : `${after.label} `}in ${folder(after.app)}`}  ${at(after.evidence)}`));
 
   section(
     "Data and services reached",
@@ -84,6 +87,7 @@ export function diffText(diff: ArchitectureDiff): string[] {
   section("Tables", [
     ...tables.added.map((item) => `+ ${table(item)}  ${at(item.evidence)}`),
     ...tables.gone.map((item) => `- ${table(item)}, no longer declared  it was at ${at(item.evidence)}`),
+    ...tables.moved.map(({ name, before, after }) => `~ ${name} of ${folder(before.app)} is now declared in ${folder(after.app)}  ${at(after.evidence)}`),
     ...tables.renamed.map((item) => `~ ${table(item)} is stored in ${item.after} instead of ${item.before}`),
   ]);
   section("Services", [...services.added.map((name) => `+ ${name}`), ...services.gone.map((name) => `- ${name}, no longer seen in the code`)]);

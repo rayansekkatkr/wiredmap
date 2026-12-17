@@ -151,6 +151,13 @@ describe("wiredmap diff", { timeout: 60_000 }, () => {
     edit(dir, "src/orders.js", "orders.delete(", "orders.use(requireAdmin);\norders.delete(");
     expect(wiredmap(dir, []).diff.requests.changed).toEqual([]);
   });
+  it("does not report what such a protection checks either", () => {
+    const app = (shared: string, own: string) => `import { Router } from 'express'; import express from 'express'; import { requireUser } from './guards.js'; const router = Router(); ${shared} router.get('/', ${own}(req, res) => res.end()); const app = express(); app.use('/orders', router); app.listen(1);`;
+    const guards = "function verifyToken(req) { return isFresh(req.token); } function isFresh(token) { return token; } export function requireUser(req, res, next) { verifyToken(req); next(); }";
+    const dir = repository({ "package.json": '{"dependencies":{"express":"5"}}', "guards.js": guards, "app.js": app("", "requireUser, ") });
+    write({ "app.js": app("router.use(requireUser);", "") }, dir);
+    expect(wiredmap(dir, []).diff.requests.changed).toEqual([]);
+  });
   it("shows that the code of a protection changed, once for all its requests", () => {
     const dir = repository(SHOP);
     edit(dir, "src/guards.js", "if (!req.user?.admin) return res.sendStatus(403); ", "");
@@ -262,7 +269,7 @@ describe("wiredmap diff", { timeout: 60_000 }, () => {
     const schema = (more = "") => `model User {\n  id Int @id\n}\n${more}`;
     const dir = repository({ "package.json": '{"dependencies":{"express":"5","@prisma/client":"6"}}', "db/mysql/schema.prisma": schema(), "db/postgresql/schema.prisma": schema() });
     write({ "README.md": "Nothing to see." }, dir);
-    expect(wiredmap(dir, []).diff.tables).toEqual({ added: [], gone: [], renamed: [] });
+    expect(wiredmap(dir, []).diff.tables).toEqual({ added: [], gone: [], moved: [], renamed: [] });
     write({ "db/mysql/schema.prisma": schema("model Report {\n  id Int @id\n}\n"), "db/postgresql/schema.prisma": schema("model Report {\n  id Int @id\n}\n") }, dir);
     git(dir, "mv", "db/postgresql", "db/pg");
     const { diff } = wiredmap(dir, []);
@@ -371,5 +378,149 @@ describe("wiredmap diff", { timeout: 60_000 }, () => {
       expect(result.error).toMatch(message);
       expect(result.error).not.toMatch(/\n\s+at /);
     }
+  });
+});
+
+describe("what a comparison once missed", { timeout: 60_000 }, () => {
+  const EXPRESS = { "package.json": '{"dependencies":{"express":"5","mongoose":"8"}}' };
+  const NEXT = { "package.json": '{"dependencies":{"next":"16"}}' };
+
+  it("sees a new write to a table that was read, at the end of a long way", () => {
+    // More steps than a map draws, each with a way of its own to a table.
+    const chain = (last: string) =>
+      Object.fromEntries(
+        Array.from({ length: 12 }, (_, file) => [
+          `src/step${file}.js`,
+          [
+            "import { User } from './models.js';",
+            file < 11 ? `import { f0 as next } from './step${file + 1}.js';` : "",
+            ...Array.from({ length: 30 }, (_, index) => `export async function f${index}(id) { ${index < 29 ? `await f${index + 1}(id);` : file < 11 ? "await next(id);" : last} }`),
+          ].join("\n"),
+        ])
+      );
+    const app = { ...EXPRESS, "src/models.js": "import mongoose from 'mongoose';\nexport const User = mongoose.model('User', new mongoose.Schema({}));", "src/app.js": "import express from 'express'; import { User } from './models.js'; import { f0 } from './step0.js'; const app = express(); app.get('/users', async (req, res) => { await User.find(); await f0(req.query.id); res.end(); }); app.listen(1);" };
+    const read = "await User.findById(id);";
+    const dir = repository({ ...app, ...chain(read) });
+    write(chain(`${read} await User.updateOne({ id }, { seen: true });`), dir);
+    const { diff } = wiredmap(dir, []);
+    expect(all(diff)).toEqual(["GET /users: found writes User"]);
+    expect(diff.requests.changed[0]?.changes[0]?.evidence).toEqual({ file: "src/step11.js", line: 32 });
+  });
+
+  it("sees that a middleware runs for other addresses of the same route", () => {
+    const middleware = (...matcher: string[]) => `export function middleware() {} export const config = { matcher: ${JSON.stringify(matcher)} };`;
+    const dir = repository({ ...NEXT, "app/blog/[slug]/page.tsx": "export default function Page() { return null; }", "app/other/page.tsx": "export default function Page() { return null; }", "middleware.ts": middleware("/blog/admin") });
+    write({ "middleware.ts": middleware("/blog/public") }, dir);
+    const { diff, text } = wiredmap(dir, []);
+    expect(diff.hasChanges).toBe(true);
+    expect(diff.requests.changed.map(({ label, changes }) => [label, changes])).toEqual([["/blog/[slug]", [expect.objectContaining({ about: "protection", how: "other-addresses", name: "middleware", was: "/blog/admin", now: "/blog/public" })]]]);
+    expect(text).toContain("! middleware (middleware) runs for some addresses only, and they are not the same: /blog/[slug]");
+    expect(text).toContain("it was for /blog/admin, and is now for /blog/public");
+    // Another way to write the same addresses, and an address of another route, change nothing here.
+    write({ "middleware.ts": middleware("/blog/(admin)", "/other/:path*", "/nothing") }, dir);
+    expect(all(wiredmap(dir, []).diff)).toEqual(["/other: found middleware"]);
+  });
+  it("sees that a condition beside the address of a middleware changed", () => {
+    const middleware = (cookie: string) => `export function middleware() {} export const config = { matcher: [{ source: "/blog/:path*", missing: [{ type: "cookie", key: "${cookie}" }] }] };`;
+    const dir = repository({ ...NEXT, "app/blog/page.tsx": "export default function Page() { return null; }", "middleware.ts": middleware("session") });
+    write({ "middleware.ts": middleware("theme") }, dir);
+    expect(all(wiredmap(dir, []).diff)).toEqual(["/blog: other-addresses middleware"]);
+  });
+  it("sees the same for Express and NestJS", () => {
+    const app = (path: string) => `import express from 'express'; import { requireUser } from './guards.js'; const app = express(); app.use('${path}', requireUser); app.get('/blog/:slug', (req, res) => res.end()); app.listen(1);`;
+    const dir = repository({ ...EXPRESS, "guards.js": "export function requireUser(req, res, next) { next(); }", "app.js": app("/blog/admin") });
+    write({ "app.js": app("/blog/public") }, dir);
+    expect(all(wiredmap(dir, []).diff)).toEqual(["GET /blog/:slug: other-addresses requireUser"]);
+
+    const nest = (path: string) => `import { Controller, Get, Module } from '@nestjs/common'; class Log { use(req, res, next) { next(); } } @Controller('blog') class Blog { @Get(':slug') one() { return 1; } } @Module({ controllers: [Blog] }) export class AppModule { configure(consumer) { consumer.apply(Log).forRoutes('${path}'); } }`;
+    const other = repository({ "package.json": '{"dependencies":{"@nestjs/common":"11"}}', "app.ts": nest("blog/admin") });
+    write({ "app.ts": nest("blog/public") }, other);
+    expect(all(wiredmap(other, []).diff)).toEqual(["GET /blog/:slug: other-addresses Log"]);
+  });
+
+  it("sees a check that goes, however deep it was", () => {
+    const steps = (last: string) => `import { requireOwner } from './guards.js';\n${["a", "b", "c", "d", "e"].map((name, index, all) => `export async function ${name}(req) { ${all[index + 1] ? `await ${all[index + 1]}(req);` : last} }`).join("\n")}`;
+    const dir = repository({ ...EXPRESS, "guards.js": "export function requireOwner(req) { if (!req.user) throw new Error(); }", "steps.js": steps("requireOwner(req);"), "app.js": "import express from 'express'; import { a } from './steps.js'; const app = express(); app.get('/orders', async (req, res) => { await a(req); res.end(); }); app.listen(1);" });
+    write({ "steps.js": steps("") }, dir);
+    expect(all(wiredmap(dir, []).diff)).toEqual(["GET /orders: not-found requireOwner"]);
+  });
+  it("sees that what runs around a request runs in another order", () => {
+    const app = (first: string, second: string) => `import express from 'express'; import { requireAuth, setTenant, log } from './guards.js'; const app = express(); app.use(log); app.use(${first}); app.use(${second}); app.get('/orders', (req, res) => res.end()); app.listen(1);`;
+    const guards = ["requireAuth", "setTenant", "log"].map((name) => `export function ${name}(req, res, next) { next(); }`).join("\n");
+    const dir = repository({ ...EXPRESS, "guards.js": guards, "app.js": app("requireAuth", "setTenant") });
+    write({ "app.js": app("setTenant", "requireAuth") }, dir);
+    const { diff, text } = wiredmap(dir, []);
+    expect(diff.requests.changed.flatMap((request) => request.changes)).toEqual([expect.objectContaining({ about: "protection", how: "order", was: "requireAuth, setTenant", now: "setTenant, requireAuth" })]);
+    expect(text).toContain("! What runs before the code runs in another order: GET /orders");
+    expect(text).toContain("it was requireAuth, setTenant, and is now setTenant, requireAuth");
+
+    const nest = (guards: string) => `import { Controller, Get, UseGuards } from '@nestjs/common'; class AuthGuard {} class TenantGuard {} @Controller('users') export class Users { @UseGuards(${guards}) @Get() list() { return 1; } }`;
+    const other = repository({ "package.json": '{"dependencies":{"@nestjs/common":"11"}}', "users.ts": nest("AuthGuard, TenantGuard") });
+    write({ "users.ts": nest("TenantGuard, AuthGuard") }, other);
+    expect(wiredmap(other, []).diff.requests.changed[0]?.changes).toEqual([expect.objectContaining({ how: "order", was: "AuthGuard, TenantGuard", now: "TenantGuard, AuthGuard" })]);
+  });
+
+  it("sees that the last part of an address became optional", () => {
+    const page = "export default function Page() { return null; }";
+    const dir = repository({ ...NEXT, "app/docs/[...slug]/page.tsx": page });
+    git(dir, "mv", "app/docs/[...slug]", "app/docs/[[...slug]]");
+    const moved = () => wiredmap(dir, []).diff.requests.moved.map(({ before, after }) => [before.label, after.label]);
+    expect(moved()).toEqual([["/docs/[...slug]", "/docs/[[...slug]]"]]);
+    // With other code, it still is the same page.
+    write({ "app/docs/[[...slug]]/page.tsx": "import { x } from './x'; export default async function Docs({ params }) { const { slug = [] } = await params; return x(slug.join('/')); }" }, dir);
+    expect(moved()).toEqual([["/docs/[...slug]", "/docs/[[...slug]]"]]);
+  });
+
+  describe("two services with the same address", () => {
+    const service = (name: string, route: string) => ({
+      [`apps/${name}/package.json`]: `{"name":"${name}","dependencies":{"express":"5"}}`,
+      [`apps/${name}/src/app.js`]: `import express from 'express';\n// ${name}\nconst app = express();\n${route}\napp.listen(1);\n`,
+    });
+    const orders = "app.get('/orders', requireUser, async (req, res) => {\n  const items = await fetch('https://stock.example.com/items');\n  res.json(await items.json());\n});";
+    const bills = "app.get('/orders', (req, res) => res.send('Bills'));";
+
+    it("does not take a route of one for a route of the other", () => {
+      const dir = repository({ ...service("shop", `${orders}\napp.get('/cart', (req, res) => res.end());`), ...service("billing", "app.get('/bills', (req, res) => res.end());") });
+      write({ ...service("shop", "app.get('/cart', (req, res) => res.end());"), ...service("billing", `app.get('/bills', (req, res) => res.end());\n${bills}`) }, dir);
+      const { requests } = wiredmap(dir, []).diff;
+      expect(requests.gone.map(({ label, app }) => [label, app])).toEqual([["GET /orders", "apps/shop"]]);
+      expect(requests.added.map(({ label, app }) => [label, app])).toEqual([["GET /orders", "apps/billing"]]);
+      expect([requests.changed, requests.moved]).toEqual([[], []]);
+    });
+    it("says when the same code went from one to the other", () => {
+      const dir = repository({ ...service("shop", `${bills}\napp.get('/cart', (req, res) => res.end());`), ...service("billing", "app.get('/bills', (req, res) => res.end());") });
+      write({ ...service("shop", "app.get('/cart', (req, res) => res.end());"), ...service("billing", `app.get('/bills', (req, res) => res.end());\n${bills}`) }, dir);
+      const { diff, text } = wiredmap(dir, []);
+      expect(diff.requests.moved.map(({ before, after }) => [before.app, after.app])).toEqual([["apps/shop", "apps/billing"]]);
+      expect(text).toContain("~ GET /orders of apps/shop is now in apps/billing");
+    });
+    it("does not take a table of one for a table of the other", () => {
+      const schema = (fields: string) => `model User {\n  id Int @id\n${fields}}`;
+      const dir = repository({ ...service("shop", bills), ...service("billing", bills), "apps/shop/prisma/schema.prisma": schema("") });
+      write({ "apps/billing/prisma/schema.prisma": schema("  email String\n  address String\n  country String\n  phone String\n  vat String\n  notes String\n") }, dir);
+      git(dir, "rm", "-q", "apps/shop/prisma/schema.prisma");
+      const { tables } = wiredmap(dir, []).diff;
+      expect([tables.gone, tables.added].map((list) => list.map(({ name, app }) => [name, app]))).toEqual([[["User", "apps/shop"]], [["User", "apps/billing"]]]);
+    });
+  });
+
+  it("counts every file that changed, also those that the scan does not read", () => {
+    const dir = repository({ ...SHOP, "README.md": "One\n", "db/001.sql": "create table a (id int);\n", "logo.png": "one", ".env.production": "TOKEN=one\n", ".gitattributes": "*.sql text\n" });
+    const first = git(dir, "rev-parse", "HEAD");
+    expect(wiredmap(dir, []).diff.filesChanged).toBe(0);
+    write({ "README.md": "Two\n", "db/001.sql": "create table b (id int);\n" }, dir);
+    expect(wiredmap(dir, []).diff.filesChanged).toBe(2);
+    git(dir, "add", "README.md");
+    expect(wiredmap(dir, []).diff.filesChanged).toBe(2);
+    // The lines of a file that Git converts end in another way on Windows.
+    write({ "README.md": "One\n", "db/001.sql": "create table a (id int);\r\n", ".env.production": "TOKEN=two\n" }, dir);
+    const { diff, text } = wiredmap(dir, []);
+    expect([diff.filesChanged, text.includes("two")]).toEqual([1, false]);
+    commit(dir);
+    git(dir, "mv", "logo.png", "brand.png");
+    write({ "notes.md": "New" }, dir);
+    commit(dir);
+    expect(wiredmap(dir, [first, "HEAD"]).diff.filesChanged).toBe(3);
+    expect(wiredmap(dir, [first]).diff.filesChanged).toBe(3);
   });
 });

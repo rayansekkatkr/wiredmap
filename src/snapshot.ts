@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ScanResult } from "./scan/index.js";
-import type { AroundRef, Evidence, Flow, RouteHandler, ServiceCategory } from "./types.js";
+import type { AroundRef, Coverage, Edge, Evidence, Framework, RouteHandler, ServiceCategory } from "./types.js";
 
 /**
  * What a version of a project does, request by request, reduced to what two versions are compared on.
@@ -10,7 +10,9 @@ import type { AroundRef, Evidence, Flow, RouteHandler, ServiceCategory } from ".
  */
 export interface Snapshot {
   requests: RequestSnapshot[];
-  tables: { key: string; app: string; name: string; table: string; file: string; line: number }[];
+  /** Every file that was read. */
+  files: string[];
+  tables: { key: string; app: string; name: string; table: string; fieldCount: number; file: string; line: number }[];
   services: { id: string; label: string; category: ServiceCategory }[];
   /** What the scan did not read, as the map says it. */
   limits: string[];
@@ -36,6 +38,8 @@ export interface Surrounding {
   role: AroundRef["role"];
   name: string;
   sometimes: boolean;
+  /** Which requests, when the code says it. */
+  only?: Coverage;
   evidence: Evidence;
   /** Its code and everything it runs, as keys of `code`. */
   runs: string[];
@@ -45,6 +49,8 @@ export interface Surrounding {
 /** A function that the request goes through and whose name says that it checks something. */
 export interface CheckCall {
   name: string;
+  /** Whether the handler calls it itself, or through one other function. */
+  isNear: boolean;
   evidence: Evidence;
 }
 export interface RequestSnapshot {
@@ -52,6 +58,7 @@ export interface RequestSnapshot {
   method: string;
   url: string;
   label: string;
+  framework: Framework | null;
   isPage: boolean;
   isStartUnknown: boolean;
   entry: string;
@@ -63,10 +70,10 @@ export interface RequestSnapshot {
   body: string;
   touches: Touched[];
   around: Surrounding[];
-  /** Those that the handler calls itself, or through one other function. */
+  /** Those that its code leads to, however deep. */
   checks: CheckCall[];
-  /** Names of all of them, however deep. */
-  allChecks: string[];
+  /** Names of those that what runs around it leads to. */
+  checksAround: string[];
   /** Places on its own path that could not be read. None means that an absence can be trusted. */
   unread: number;
   /** The same for what runs around it. */
@@ -189,12 +196,12 @@ export function takeSnapshot(scan: ScanResult, root: string): Snapshot {
     return [...new Set([...found].filter((symbol) => !symbol.endsWith("#<module>") || entries.includes(symbol)).flatMap((symbol) => codeOf(symbol) ?? []))].sort();
   };
   const known = new Map<string, Surrounding[]>();
-  const surroundings = ({ entry, role, sometimes = false }: AroundRef): Surrounding[] => {
-    const id = `${role} ${sometimes} ${entry}`;
+  const surroundings = ({ entry, role, sometimes = false, only }: AroundRef): Surrounding[] => {
+    const id = `${role} ${sometimes} ${entry} ${only ? JSON.stringify(only) : ""}`;
     const found = known.get(id);
     if (found) return found;
     const symbol = entry.slice(entry.lastIndexOf("#") + 1);
-    const make = (name: string, setup: string, runs: string[]): Surrounding => ({ role, name, sometimes, evidence: evidenceOf(entry), runs, setup });
+    const make = (name: string, setup: string, runs: string[]): Surrounding => ({ role, name, sometimes, ...(only ? { only } : {}), evidence: evidenceOf(entry), runs, setup });
     let result: Surrounding[];
     if (role === "layout") result = [make(fileOf(entry), "", runsOf([entry]))];
     // Next.js knows one such file, whatever its function is called, and `proxy.ts` is its new name.
@@ -217,15 +224,17 @@ export function takeSnapshot(scan: ScanResult, root: string): Snapshot {
     return result;
   };
 
-  const touched = (flow: Flow): Touched[] => {
+  // The links of a flow are those that the map draws, which leaves some out when a request goes through a lot of code.
+  const ends = new Map<string, Edge[]>();
+  for (const edge of graph.edges) if (edge.state === "proven" && /^(reads-model|writes-model|uses-service|uses-validation|fetches-external|raw-sql)$/.test(edge.kind)) (ends.get(edge.from) ?? ends.set(edge.from, []).get(edge.from))?.push(edge);
+  const touched = (reached: Set<string>): Touched[] => {
     const found = new Map<string, Touched>();
     const add = (item: Touched) => {
       const id = `${item.kind} ${item.key} ${item.access}`;
       const before = found.get(id);
       if (!before || `${item.evidence.file}:${item.evidence.line}` < `${before.evidence.file}:${before.evidence.line}`) found.set(id, item);
     };
-    for (const { to, kind, state, evidence } of flow.links) {
-      if (state !== "proven") continue;
+    for (const { to, kind, evidence } of [...reached].flatMap((symbol) => ends.get(symbol) ?? [])) {
       const model = models.get(to);
       if (model && (kind === "reads-model" || kind === "writes-model")) add({ kind: "table", key: tableKeys.get(model.id) as string, name: plainName(model.name), access: kind === "reads-model" ? "reads" : "writes", evidence });
       else if (kind === "uses-service") add({ kind: "service", key: to, name: labels.get(to) ?? to.slice(8), access: "uses", evidence });
@@ -240,20 +249,29 @@ export function takeSnapshot(scan: ScanResult, root: string): Snapshot {
   const handlers = new Map<string, RouteHandler>();
   const routes = new Map(graph.routes.map((route) => [route.id, route]));
   for (const route of graph.routes) for (const handler of route.handlers) handlers.set(`${route.id} ${handler.method ?? ""}`, handler);
+  const checkOf = (symbol: string) => {
+    const name = symbol.slice(symbol.lastIndexOf("#") + 1).replace(/\.(constructor|__init__|__call__)$/, "");
+    return symbol.includes("#") && isCheck(name) && !isRegion(name) && codeOf(symbol) ? name : null;
+  };
+  // The same middleware runs around many requests.
+  const aroundEntries = new Map<string, { checks: string[]; isUnread: boolean }>();
+  const behind = (entry: string) => {
+    const reached = aroundEntries.has(entry) ? [] : [...scan.reachedFrom([entry])];
+    const found = aroundEntries.get(entry) ?? { checks: reached.flatMap((symbol) => checkOf(symbol) ?? []), isUnread: reached.some((item) => unreadOwners.has(item)) };
+    aroundEntries.set(entry, found);
+    return found;
+  };
   const requests = graph.flows.map((flow): RequestSnapshot => {
     const route = routes.get(flow.routeId);
     const handler = handlers.get(`${flow.routeId} ${flow.method ?? ""}`);
     const around = handler?.around ?? [];
     const entries = handler?.entries ?? [flow.entry];
-    const checkOf = (symbol: string) => {
-      const name = symbol.slice(symbol.lastIndexOf("#") + 1).replace(/\.(constructor|__init__|__call__)$/, "");
-      return symbol.includes("#") && !entries.includes(symbol) && isCheck(name) && !isRegion(name) && codeOf(symbol) ? name : null;
-    };
     const checks = new Map<string, CheckCall>();
     const near = new Set(entries.flatMap((entry) => [...(next.get(entry) ?? [])].flatMap((symbol) => [symbol, ...(next.get(symbol) ?? [])])));
-    for (const symbol of near) {
-      const name = checkOf(symbol);
-      if (name && !checks.has(name)) checks.set(name, { name, evidence: evidenceOf(symbol) });
+    const reached = scan.reachedFrom(entries);
+    for (const symbol of [...near, ...[...reached].sort()]) {
+      const name = entries.includes(symbol) ? null : checkOf(symbol);
+      if (name && !checks.has(name)) checks.set(name, { name, isNear: near.has(symbol), evidence: evidenceOf(symbol) });
     }
     // `router.get("/", authenticate, limit, handler)`: all but the last run before it.
     const before = route?.framework === "express" ? entries.flatMap((entry) => pieces(entry).slice(0, -1).flatMap(namesIn)) : [];
@@ -265,12 +283,12 @@ export function takeSnapshot(scan: ScanResult, root: string): Snapshot {
       for (const target of targets) checks.delete(target.slice(target.lastIndexOf("#") + 1));
       return { role: "middleware", name, sometimes: false, evidence: evidenceOf(flow.entry), runs: targets.length > 0 ? runsOf(targets) : [], setup: name === "inline function" ? hash(setup) : setup.replace(/\s+/g, " ") };
     });
-    const allChecks = [...new Set([...scan.reachedFrom(entries)].flatMap((symbol) => checkOf(symbol) ?? []))].sort();
     return {
       app: route?.app ?? "",
       method: flow.method ?? "",
       url: route?.url ?? "",
       label: flow.label,
+      framework: route?.framework ?? null,
       isPage: route?.kind === "page",
       isStartUnknown: route?.prefixUnknown ?? false,
       entry: withoutPlace(flow.entry),
@@ -278,12 +296,12 @@ export function takeSnapshot(scan: ScanResult, root: string): Snapshot {
       code: hash(pieces(flow.entry).join("\n")),
       // `router.get("/", users.list)` says in one line what another function does.
       body: hash((route?.framework === "express" ? [...pieces(flow.entry).slice(-1), ...[...(next.get(flow.entry) ?? [])].filter((symbol) => !middle.has(symbol)).flatMap(pieces).sort()] : pieces(flow.entry)).join("\n")),
-      touches: touched(flow),
+      touches: touched(reached),
       around: [...around.flatMap(surroundings), ...own],
       checks: [...checks.values()].sort((a, b) => (a.name < b.name ? -1 : 1)),
-      allChecks,
       unread: flow.unknowns.length,
-      unreadAround: around.filter(({ entry }) => [...scan.reachedFrom([entry])].some((item) => unreadOwners.has(item))).length,
+      checksAround: [...new Set(around.flatMap(({ entry }) => behind(entry).checks))],
+      unreadAround: around.filter(({ entry }) => behind(entry).isUnread).length,
     };
   });
 
@@ -296,9 +314,10 @@ export function takeSnapshot(scan: ScanResult, root: string): Snapshot {
 
   return {
     requests,
+    files: graph.files.map((file) => file.path),
     actions,
     // A table that only a test declares is not one of the project.
-    tables: graph.models.filter((model) => !tests.has(model.file)).map(({ id, app, name, table, file, line }) => ({ key: tableKeys.get(id) as string, app, name: plainName(name), table, file, line })),
+    tables: graph.models.filter((model) => !tests.has(model.file)).map(({ id, app, name, table, fieldCount, file, line }) => ({ key: tableKeys.get(id) as string, app, name: plainName(name), table, fieldCount, file, line })),
     services: graph.services.map(({ id, label, category }) => ({ id, label, category })),
     limits: graph.project.limits,
     hasUnreadRoutes: graph.project.limits.some((limit) => /\b(not shown|not analysed|not read from here)\b|^No page or API route/.test(limit)),
