@@ -4,11 +4,12 @@ import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFi
 import { totalmem } from "node:os";
 import { join, resolve } from "node:path";
 import { compareSnapshots } from "./diff.js";
-import { diffText } from "./diffText.js";
+import { diffMarkdown } from "./diffMarkdown.js";
+import { diffText, summarise } from "./diffText.js";
 import { buildTodo, emptyExplanations, validateExplanations } from "./explain.js";
 import { graphProblem, packGraph, unpackGraph, type PackedGraph } from "./pack.js";
 import { loadViewerAssets, renderHtml } from "./render.js";
-import { discoverFiles, readText } from "./scan/files.js";
+import { discoverFiles, gitInfo, readText } from "./scan/files.js";
 import { ProjectTooLarge, scanProject, TOOL_VERSION } from "./scan/index.js";
 import { withoutSecrets } from "./scan/shared.js";
 import { takeSnapshot } from "./snapshot.js";
@@ -21,8 +22,8 @@ Usage:
   wiredmap scan [path] [--out dir] [--language en]   Analyse a project. Writes graph.json and explain-todo.json.
   wiredmap render [path] [--out dir]                 Validate explanations.json and write map.html.
   wiredmap map [path] [--out dir]                    scan, then render.
-  wiredmap diff [from] [to] [--path folder] [--out dir] [--direct]
-                                                     Compare two versions. Writes diff.json.
+  wiredmap diff [from] [to] [--path folder] [--out dir] [--direct] [--markdown]
+                                                     Compare two versions. Writes diff.json, and diff.md with --markdown.
   wiredmap --version
 
 diff compares your last commit with your files as they are now, or the commits, branches and tags you give:
@@ -46,6 +47,8 @@ interface Options {
   /** For `diff`: the commits to compare, and whether to ignore their common past. */
   versions: string[];
   isDirect: boolean;
+  /** Also write the result for a pull request. */
+  isMarkdown: boolean;
 }
 
 const COMMANDS = ["scan", "render", "map", "diff"];
@@ -57,6 +60,7 @@ function parseArguments(argv: string[]): Options | string {
   const isDiff = command === "diff";
   const versions: string[] = [];
   let isDirect = false;
+  let isMarkdown = false;
   let path: string | undefined;
   let out: string | undefined;
   let language = "en";
@@ -64,6 +68,7 @@ function parseArguments(argv: string[]): Options | string {
     const argument = rest[index] as string;
     const [name = "", joined] = argument.startsWith("--") && argument.includes("=") ? [argument.slice(0, argument.indexOf("=")), argument.slice(argument.indexOf("=") + 1)] : [argument];
     if (isDiff && argument === "--direct") isDirect = true;
+    else if (isDiff && argument === "--markdown") isMarkdown = true;
     else if (name === "--out" || (name === "--language" && !isDiff) || (name === "--path" && isDiff)) {
       const value = joined ?? rest[++index];
       if (!value || (joined === undefined && value.startsWith("-"))) return `${name} needs a value.`;
@@ -79,7 +84,7 @@ function parseArguments(argv: string[]): Options | string {
     else path = argument;
   }
   const root = resolve(path ?? ".");
-  return { command, path: root, out: resolve(out ?? join(root, ".wiredmap")), isOutGiven: out !== undefined, language, versions, isDirect };
+  return { command, path: root, out: resolve(out ?? join(root, ".wiredmap")), isOutGiven: out !== undefined, language, versions, isDirect, isMarkdown };
 }
 
 /** A problem the person can fix, shown without a stack trace. */
@@ -205,7 +210,7 @@ function runDiff(options: Options): number {
     prepareOutput(options);
     const version = ({ name, commit }: Version) => ({ name, commit });
     const limits = [...new Set([...old.limits, ...now.limits])];
-    const written = writeOutput(options, "diff.json", withoutSecrets(`${JSON.stringify({ schemaVersion: 1, tool: { name: "wiredmap", version: TOOL_VERSION }, folder: comparison.folder, from: version(comparison.from), to: version(comparison.to), ...(comparison.split ? { split: comparison.split } : {}), filesChanged: changed, limits, ...diff }, null, 2)}\n`));
+    const written = writeOutput(options, "diff.json", withoutSecrets(`${JSON.stringify({ schemaVersion: 1, tool: { name: "wiredmap", version: TOOL_VERSION }, folder: comparison.folder, from: version(comparison.from), to: version(comparison.to), ...(comparison.split ? { split: comparison.split } : {}), filesChanged: changed, summary: summarise(diff), limits, ...diff }, null, 2)}\n`));
 
     const short = ({ name, commit }: Version) => (commit === null ? name : commit.startsWith(name) ? commit.slice(0, 7) : `${name} (${commit.slice(0, 7)})`);
     console.log(`Compared ${short(comparison.from)} with ${short(comparison.to)}${comparison.folder ? `, in ${comparison.folder}` : ""}: ${diff.compared.before} requests before, ${diff.compared.after} after, ${changed === -1 ? "an unknown number of" : changed} file(s) changed.`);
@@ -215,6 +220,11 @@ function runDiff(options: Options): number {
     for (const line of diffText(diff)) console.log(withoutSecrets(line));
     console.log("\nOnly what the scan can read is compared. Something no longer found is not proof that it was removed.");
     console.log(`Wrote ${written}`);
+    if (options.isMarkdown) {
+      const { repoUrl } = gitInfo(comparison.top);
+      const report = diffMarkdown(diff, { repository: repoUrl, from: comparison.from.commit, to: comparison.to.commit, folder: comparison.folder, toolVersion: TOOL_VERSION });
+      console.log(`Wrote ${writeOutput(options, "diff.md", withoutSecrets(report))}`);
+    }
     return 0;
   } finally {
     process.off("SIGINT", stop).off("SIGTERM", stop);

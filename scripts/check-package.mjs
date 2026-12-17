@@ -58,6 +58,8 @@ try {
   check(/ 0 file\(s\) changed/.test(compare()) && /No difference found/.test(compare()), "diff finds nothing in a project that did not change");
   rmSync(join(project, REMOVED));
   const status = git("status", "--porcelain");
+  execFileSync("npx", ["wiredmap", "diff", "--markdown", "--out", "../changes"], { cwd: project, encoding: "utf8", shell });
+  check(readFileSync(join(work, "my projects/changes/diff.md"), "utf8").includes("### Requests no longer found"), "diff writes the report for a pull request");
   check(compare().includes("Requests no longer found") && git("status", "--porcelain") === status, "diff shows requests that are gone, and leaves the project as it was");
   check(execFileSync("npx", ["wiredmap", "--version"], { cwd: work, encoding: "utf8", shell }).trim() === version, "the command gives its version");
   const wrong = spawnSync("npx", ["wiredmap", "map", "no-such-folder"], { cwd: work, encoding: "utf8", shell });

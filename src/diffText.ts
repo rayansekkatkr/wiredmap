@@ -5,27 +5,49 @@ import type { Evidence } from "./types.js";
 const MOST_NAMES = 6;
 const MOST_READ = 10;
 const at = ({ file, line }: Evidence) => `${file}:${line}`;
-const count = (number: number, one: string, many = `${one}s`) => `${number} ${number === 1 ? one : many}`;
+export const count = (number: number, one: string, many = `${one}s`) => `${number} ${number === 1 ? one : many}`;
 const list = (names: string[]) => (names.length > MOST_NAMES ? `${names.slice(0, MOST_NAMES).join(", ")} and ${names.length - MOST_NAMES} more` : names.join(", "));
 
-const ROLES: Record<string, string> = { middleware: "middleware", layout: "layout", guard: "guard", dependency: "dependency", interceptor: "interceptor", pipe: "pipe", check: "check, by its name" };
+export const ROLES: Record<string, string> = { middleware: "middleware", layout: "layout", guard: "guard", dependency: "dependency", interceptor: "interceptor", pipe: "pipe", check: "check, by its name" };
 
-function sentence(change: Change): string {
+/** `say` writes the names that come from the project, which a terminal shows as they are. */
+export function sentence(change: Change, say: (name: string) => string = (name) => name): string {
+  const name = say(change.name);
   const role = change.role ? ` (${ROLES[change.role]})` : "";
   if (change.about === "protection") {
     if (change.how === "order") return `What runs before the code runs in another order`;
-    if (change.how === "other-addresses") return `${change.name}${role} runs for some addresses only, and they are not the same`;
-    if (change.how === "sometimes") return `${change.name}${role} now runs for some requests only`;
-    if (change.how === "always") return `${change.name}${role} now runs for every request`;
-    return change.how === "found" ? `${change.name}${role} now runs around` : `${change.name}${role} is no longer found around`;
+    if (change.how === "other-addresses") return `${name}${role} runs for some addresses only, and they are not the same`;
+    if (change.how === "sometimes") return `${name}${role} now runs for some requests only`;
+    if (change.how === "always") return `${name}${role} now runs for every request`;
+    return change.how === "found" ? `${name}${role} now runs around` : `${name}${role} is no longer found around`;
   }
-  if (change.about === "check") return change.how === "found" ? `${change.name} is now called by` : `${change.name} is no longer found in`;
+  if (change.about === "check") return change.how === "found" ? `${name} is now called by` : `${name} is no longer found in`;
   const verb = change.access === "reads" ? "read" : change.access === "writes" ? "write to" : "use";
-  return change.how === "found" ? `Now ${verb} ${change.name}` : `No longer seen to ${verb} ${change.name}`;
+  return change.how === "found" ? `Now ${verb} ${name}` : `No longer seen to ${verb} ${name}`;
+}
+
+/** Why something missing on one side could still be there. */
+export const UNREAD = {
+  before: "the earlier version could not be read in full",
+  all: "this code could not be read in full",
+  some: (number: number) => `the code of ${number} of them could not be read in full`,
+};
+export const isAboutProtection = (change: Change) => change.about === "protection" || change.about === "check";
+export const isLoss = (change: Change) => change.how !== "found" && change.how !== "always";
+export const folderName = (app: string) => app || "the root";
+
+/** The numbers that say at a glance what a change does. A guard that is gone from ten requests counts once. */
+export function summarise(diff: ArchitectureDiff) {
+  return {
+    protectionsToCheck: group(diff.requests.changed, (change) => isAboutProtection(change) && isLoss(change)).length,
+    requestsAdded: diff.requests.added.length,
+    requestsGone: diff.requests.gone.length,
+    dataAdded: group(diff.requests.changed, (change) => !isAboutProtection(change) && change.how === "found").length,
+  };
 }
 
 /** The same change often touches many requests, such as a guard taken off a controller. */
-function group(requests: ChangedRequest[], about: (change: Change) => boolean) {
+export function group(requests: ChangedRequest[], about: (change: Change) => boolean) {
   const groups = new Map<string, { change: Change; labels: string[]; lines: Set<number>; unsure: number }>();
   for (const request of requests) {
     for (const change of request.changes.filter(about)) {
@@ -38,7 +60,7 @@ function group(requests: ChangedRequest[], about: (change: Change) => boolean) {
     }
   }
   return [...groups.values()]
-    .map(({ change, labels, lines, unsure }) => ({ change, labels, unsure, place: `${change.evidence.file}:${list([...lines].sort((a, b) => a - b).map(String))}` }))
+    .map(({ change, labels, lines, unsure }) => ({ change, labels, unsure, lines: [...lines].sort((a, b) => a - b), place: `${change.evidence.file}:${list([...lines].sort((a, b) => a - b).map(String))}` }))
     .sort((a, b) => b.labels.length - a.labels.length);
 }
 
@@ -50,18 +72,16 @@ export function diffText(diff: ArchitectureDiff): string[] {
   const { requests, tables, services } = diff;
   if (!diff.hasChanges) lines.push("", "No difference found in requests, protections, data, tables or services.");
 
-  const isAboutProtection = (change: Change) => change.about === "protection" || change.about === "check";
   const protections = group(requests.changed, isAboutProtection);
-  const isLoss = ({ change }: (typeof protections)[number]) => change.how !== "found" && change.how !== "always";
-  const lost = protections.filter(isLoss);
+  const lost = protections.filter(({ change }) => isLoss(change));
   const write = ({ change, labels, unsure, place }: (typeof protections)[number]): string[] => [
-    `${isLoss({ change, labels, unsure, place }) ? "!" : "+"} ${sentence(change)}${change.how === "found" || change.how === "not-found" ? ` ${count(labels.length, "request")}` : ""}: ${list(labels)}`,
+    `${isLoss(change) ? "!" : "+"} ${sentence(change)}${change.how === "found" || change.how === "not-found" ? ` ${count(labels.length, "request")}` : ""}: ${list(labels)}`,
     ...(change.was !== undefined && change.now !== undefined ? [change.how === "order" ? `    it was ${change.was}, and is now ${change.now}` : `    it was for ${change.was}, and is now for ${change.now}`] : change.now ? [`    it is now for ${change.now}`] : []),
     `    ${change.in === "before" ? "it was at" : "see"} ${place}`,
-    ...(unsure === 0 ? [] : change.how === "found" ? ["    it may not be new: the earlier version could not be read in full"] : [`    it may still run: ${unsure === labels.length ? "this code" : `the code of ${unsure} of them`} could not be read in full`]),
+    ...(unsure === 0 ? [] : change.how === "found" ? [`    it may not be new: ${UNREAD.before}`] : [`    it may still run: ${unsure === labels.length ? UNREAD.all : UNREAD.some(unsure)}`]),
   ];
   section("Protections and middleware to check", lost.flatMap(write));
-  section("Protections and middleware added", protections.filter((item) => !isLoss(item)).flatMap(write));
+  section("Protections and middleware added", protections.filter(({ change }) => !isLoss(change)).flatMap(write));
   section(
     "Protections and middleware whose code changed",
     diff.protectionCode.map(({ name, role, evidence, changed, requests: labels }) => `~ ${name} (${ROLES[role]}), ${count(labels.length, "request")}: ${at(evidence)}${changed.length === 1 && changed[0] === name ? "" : `\n      changed: ${list(changed)}`}`).flatMap((line) => line.split("\n"))
@@ -73,7 +93,7 @@ export function diffText(diff: ArchitectureDiff): string[] {
   ];
   section("Requests added", requests.added.flatMap(request("+")));
   section("Requests no longer found", requests.gone.flatMap(request("-")));
-  const folder = (app: string) => app || "the root";
+  const folder = folderName;
   section("Requests that moved", requests.moved.map(({ before, after }) => `~ ${before.label}${before.app === after.app ? ` is now ${after.label}` : ` of ${folder(before.app)} is now ${after.label === before.label ? "" : `${after.label} `}in ${folder(after.app)}`}  ${at(after.evidence)}`));
 
   section(
