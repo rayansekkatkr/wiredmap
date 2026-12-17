@@ -1,0 +1,310 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ScanResult } from "./scan/index.js";
+import type { AroundRef, Evidence, Flow, RouteHandler, ServiceCategory } from "./types.js";
+
+/**
+ * What a version of a project does, request by request, reduced to what two versions are compared on.
+ * Nothing here depends on a line number or on the order of the files.
+ */
+export interface Snapshot {
+  requests: RequestSnapshot[];
+  tables: { key: string; app: string; name: string; table: string; file: string; line: number }[];
+  services: { id: string; label: string; category: ServiceCategory }[];
+  /** What the scan did not read, as the map says it. */
+  limits: string[];
+  /** Whether some routes were seen but could not be shown. */
+  hasUnreadRoutes: boolean;
+  /** Code of every symbol that runs around a request or checks something, by `file#name`. */
+  code: Record<string, string>;
+  /** Next.js Server Actions. They answer requests without having an address. */
+  actions: { name: string; key: string; file: string; line: number }[];
+}
+
+export type Access = "reads" | "writes" | "uses";
+export interface Touched {
+  kind: "table" | "service" | "validation" | "host" | "raw-sql";
+  /** Key of a table, identifier of a service. */
+  key: string;
+  name: string;
+  access: Access;
+  evidence: Evidence;
+}
+/** Something that runs around a request, such as a guard. */
+export interface Surrounding {
+  role: AroundRef["role"];
+  name: string;
+  sometimes: boolean;
+  evidence: Evidence;
+  /** Its code and everything it runs, as keys of `code`. */
+  runs: string[];
+  /** What it is given where it is put in place, such as `AuthGuard("jwt")`. */
+  setup: string;
+}
+/** A function that the request goes through and whose name says that it checks something. */
+export interface CheckCall {
+  name: string;
+  evidence: Evidence;
+}
+export interface RequestSnapshot {
+  app: string;
+  method: string;
+  url: string;
+  label: string;
+  isPage: boolean;
+  isStartUnknown: boolean;
+  entry: string;
+  file: string;
+  line: number;
+  /** Hash of the code where it is declared. */
+  code: string;
+  /** Hash of the code that answers it. */
+  body: string;
+  touches: Touched[];
+  around: Surrounding[];
+  /** Those that the handler calls itself, or through one other function. */
+  checks: CheckCall[];
+  /** Names of all of them, however deep. */
+  allChecks: string[];
+  /** Places on its own path that could not be read. None means that an absence can be trusted. */
+  unread: number;
+  /** The same for what runs around it. */
+  unreadAround: number;
+}
+
+const hash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+/** Line ends differ between Windows and what Git stores, which changes nothing. */
+const plain = (text: string) => text.replace(/\r\n/g, "\n").trim();
+const fileOf = (symbol: string) => symbol.slice(0, symbol.lastIndexOf("#"));
+/** Symbols made from a place are named with its line, which moves with every edit above it. */
+const withoutPlace = (name: string) => name.replace(/ \(line \d+\)|\s\(\d+\)$/g, "");
+
+/**
+ * Names that say that a function decides who may go on. They are only a hint, and the diff says so.
+ * `validateEmail` looks at data, and `getSession` often opens a database, so neither counts.
+ */
+const WHO = "(auth|admin|user|role|permission|access|session|token|login|logged|signed|owner|signature|csrf|tenant|member|scope|api_?key|credential)";
+const CHECK = new RegExp(
+  [
+    `^_*(require|ensure|assert|check|verify|validate|enforce|protect|with|is|has|can|throw_?if|redirect_?if)_?\\w*${WHO}`,
+    "^_*(require|protect|guard|authenticate|authori[sz]e|authori[sz]ed|permit|deny|restrict|access_?control)(_|$|[a-z]*$)",
+    "^_*(auth|authz|get_?(current|active|logged)_?\\w*(user|admin|member)|current_?\\w*user|rate_?limit(er)?|throttle|csrf\\w*)$",
+    "(guard|_auth|auth_?middleware|_?required|permissions?_?checker|role_?checker|rate_?limit(er)?)$",
+  ].join("|"),
+  "i"
+);
+export const isCheck = (name: string) => CHECK.test(name.split(".").at(-1) as string);
+
+/** `A, B` at the top level of a list of arguments. */
+function splitArguments(text: string): string[] {
+  const found: string[] = [];
+  let depth = 0;
+  let quote = "";
+  let start = 0;
+  for (let index = 0; index < text.length; index++) {
+    const character = text[index] as string;
+    if (quote) {
+      if (character === "\\") index++;
+      else if (character === quote) quote = "";
+    } else if (/["'`]/.test(character)) quote = character;
+    else if (/[([{]/.test(character)) depth++;
+    else if (/[)\]}]/.test(character)) depth--;
+    else if (character === "," && depth === 0) {
+      found.push(text.slice(start, index));
+      start = index + 1;
+    }
+  }
+  return [...found, text.slice(start)].map((item) => item.trim()).filter((item) => item !== "");
+}
+
+/** `AuthGuard` in `AuthGuard`, `new AuthGuard("jwt")`, `AuthGuard("jwt")`, `[AuthGuard, Roles]` and `[Depends(AuthGuard)]`. */
+function namesIn(text: string): { name: string; setup: string }[] {
+  const value = text.trim().replace(/^\.\.\./, "");
+  if (value.startsWith("[") && value.endsWith("]")) return splitArguments(value.slice(1, -1)).flatMap(namesIn);
+  const injected = value.match(/^(?:\w+\.)*(?:Depends|Security)\(([^]*)\)$/);
+  if (injected) {
+    const [first = "", ...others] = splitArguments(injected[1] as string);
+    return namesIn(first.replace(/^dependency\s*=\s*/, "")).map((item) => ({ ...item, setup: [item.setup, ...others].join(", ") }));
+  }
+  const loaded = value.match(/^require\(\s*["'`]([^"'`]+)["'`]\s*\)/);
+  if (loaded) return [{ name: loaded[1] as string, setup: value }];
+  const named = value.match(/^(?:new\s+)?([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*(?=\(|$)/);
+  return [{ name: named && !/^(async|function|await)$/.test(named[1] as string) ? (named[1] as string).replace(/\s/g, "") : "inline function", setup: value }];
+}
+
+/** Regions are lines of code that put something in place, such as `app.use(auth, limiter)`. Other symbols are what runs. */
+const isRegion = (name: string) => /^(use|middleware|router|param) |^(APP_|useGlobal)\w+ | dependencies( \(\d+\))?$|@\w+\(/.test(name);
+
+const USE_SERVER = /^(?:\uFEFF|\s|\/\/.*\n|\/\*[^]*?\*\/)*["']use server["']/;
+
+/** Reads a finished scan. `root` still has to hold the files. */
+export function takeSnapshot(scan: ScanResult, root: string): Snapshot {
+  const { graph } = scan;
+  const texts = new Map<string, string>();
+  const textOf = (file: string) => {
+    let text = texts.get(file);
+    if (text === undefined) texts.set(file, (text = readFileSync(join(root, file), "utf8").replace(file.endsWith(".py") ? /$^/ : /^\uFEFF/, "")));
+    return text;
+  };
+  const pieces = (symbol: string) => (scan.code.get(symbol) ?? []).map(([start, end]) => plain(textOf(fileOf(symbol)).slice(start, end)));
+  const symbols = new Map(graph.symbols.map((symbol) => [symbol.id, symbol]));
+  const evidenceOf = (symbol: string): Evidence => ({ file: fileOf(symbol), line: symbols.get(symbol)?.line ?? 1 });
+  const models = new Map(graph.models.map((model) => [model.id, model]));
+  // One package can hold the same tables twice, written for two databases.
+  const tableKeys = new Map<string, string>();
+  const keysSeen = new Map<string, number>();
+  for (const { id, app, name, file } of graph.models) {
+    const key = `${app}|${plainName(name)}|${file}`;
+    const count = (keysSeen.get(key) ?? 0) + 1;
+    keysSeen.set(key, count);
+    tableKeys.set(id, count === 1 ? key : `${key}|${count}`);
+  }
+  const labels = new Map(graph.services.map((service) => [service.id, service.label]));
+  const unreadOwners = new Set(graph.unknowns.map((note) => note.owner));
+
+  const code: Record<string, string> = {};
+  const keyOf = (symbol: string) => withoutPlace(symbol);
+  const codeOf = (symbol: string): string | null => {
+    const key = keyOf(symbol);
+    if (key in code) return key;
+    const written = pieces(symbol);
+    if (written.length === 0) return null;
+    code[key] = hash(written.join("\n"));
+    return key;
+  };
+
+  const next = new Map<string, Set<string>>();
+  for (const { from, to, state, kind } of graph.edges) {
+    if (state === "proven" && to.includes("#") && /^(calls|references|instantiates|reexports)$/.test(kind)) (next.get(from) ?? next.set(from, new Set()).get(from))?.add(to);
+  }
+  /** What these run, up to three functions away. Further on is the rest of the project, which says little about them. */
+  const runsOf = (entries: string[]) => {
+    const found = new Set(entries);
+    let edge = entries;
+    for (let step = 0; step < 3; step++) {
+      edge = edge.flatMap((symbol) => [...(next.get(symbol) ?? [])]).filter((symbol) => !found.has(symbol));
+      for (const symbol of edge) found.add(symbol);
+    }
+    return [...new Set([...found].filter((symbol) => !symbol.endsWith("#<module>") || entries.includes(symbol)).flatMap((symbol) => codeOf(symbol) ?? []))].sort();
+  };
+  const known = new Map<string, Surrounding[]>();
+  const surroundings = ({ entry, role, sometimes = false }: AroundRef): Surrounding[] => {
+    const id = `${role} ${sometimes} ${entry}`;
+    const found = known.get(id);
+    if (found) return found;
+    const symbol = entry.slice(entry.lastIndexOf("#") + 1);
+    const make = (name: string, setup: string, runs: string[]): Surrounding => ({ role, name, sometimes, evidence: evidenceOf(entry), runs, setup });
+    let result: Surrounding[];
+    if (role === "layout") result = [make(fileOf(entry), "", runsOf([entry]))];
+    // Next.js knows one such file, whatever its function is called, and `proxy.ts` is its new name.
+    else if (role === "middleware" && /^(src\/)?(middleware|proxy)\.[jt]s$/.test(fileOf(entry))) result = [make("middleware", "", runsOf([entry]))];
+    else if (!isRegion(symbol)) result = [make(symbol === "default" ? (fileOf(entry).split("/").pop() as string) : symbol, "", runsOf([entry]))];
+    else {
+      const named = pieces(entry).flatMap((piece) => namesIn(piece));
+      const own = keyOf(entry);
+      const reached = scan.reachedFrom([entry]);
+      result = named.map(({ name, setup }) => {
+        const last = name.split(".").at(-1) as string;
+        const targets = [...reached].filter((item) => item !== entry && item.slice(item.lastIndexOf("#") + 1) === last);
+        // Alone on its line, everything the line leads to is its own.
+        const runs = targets.length > 0 ? runsOf(targets) : named.length === 1 ? runsOf([entry]).filter((item) => item !== own) : [];
+        return make(name, name === "inline function" ? hash(setup) : setup.replace(/\s+/g, " "), runs);
+      });
+      if (result.length === 0) result = [make(withoutPlace(symbol), "", runsOf([entry]))];
+    }
+    known.set(id, result);
+    return result;
+  };
+
+  const touched = (flow: Flow): Touched[] => {
+    const found = new Map<string, Touched>();
+    const add = (item: Touched) => {
+      const id = `${item.kind} ${item.key} ${item.access}`;
+      const before = found.get(id);
+      if (!before || `${item.evidence.file}:${item.evidence.line}` < `${before.evidence.file}:${before.evidence.line}`) found.set(id, item);
+    };
+    for (const { to, kind, state, evidence } of flow.links) {
+      if (state !== "proven") continue;
+      const model = models.get(to);
+      if (model && (kind === "reads-model" || kind === "writes-model")) add({ kind: "table", key: tableKeys.get(model.id) as string, name: plainName(model.name), access: kind === "reads-model" ? "reads" : "writes", evidence });
+      else if (kind === "uses-service") add({ kind: "service", key: to, name: labels.get(to) ?? to.slice(8), access: "uses", evidence });
+      else if (kind === "uses-validation") add({ kind: "validation", key: to, name: to.slice(11), access: "uses", evidence });
+      else if (kind === "fetches-external") add({ kind: "host", key: to, name: to.slice(9), access: "uses", evidence });
+      else if (kind === "raw-sql") add({ kind: "raw-sql", key: to, name: "raw SQL", access: "uses", evidence });
+    }
+    return [...found.values()];
+  };
+
+  const tests = new Set(graph.files.filter((file) => file.kind === "test").map((file) => file.path));
+  const handlers = new Map<string, RouteHandler>();
+  const routes = new Map(graph.routes.map((route) => [route.id, route]));
+  for (const route of graph.routes) for (const handler of route.handlers) handlers.set(`${route.id} ${handler.method ?? ""}`, handler);
+  const requests = graph.flows.map((flow): RequestSnapshot => {
+    const route = routes.get(flow.routeId);
+    const handler = handlers.get(`${flow.routeId} ${flow.method ?? ""}`);
+    const around = handler?.around ?? [];
+    const entries = handler?.entries ?? [flow.entry];
+    const checkOf = (symbol: string) => {
+      const name = symbol.slice(symbol.lastIndexOf("#") + 1).replace(/\.(constructor|__init__|__call__)$/, "");
+      return symbol.includes("#") && !entries.includes(symbol) && isCheck(name) && !isRegion(name) && codeOf(symbol) ? name : null;
+    };
+    const checks = new Map<string, CheckCall>();
+    const near = new Set(entries.flatMap((entry) => [...(next.get(entry) ?? [])].flatMap((symbol) => [symbol, ...(next.get(symbol) ?? [])])));
+    for (const symbol of near) {
+      const name = checkOf(symbol);
+      if (name && !checks.has(name)) checks.set(name, { name, evidence: evidenceOf(symbol) });
+    }
+    // `router.get("/", authenticate, limit, handler)`: all but the last run before it.
+    const before = route?.framework === "express" ? entries.flatMap((entry) => pieces(entry).slice(0, -1).flatMap(namesIn)) : [];
+    const middle = new Set<string>();
+    const own = before.map(({ name, setup }): Surrounding => {
+      const last = name.split(".").at(-1) as string;
+      const targets = [...(next.get(flow.entry) ?? [])].filter((symbol) => symbol.slice(symbol.lastIndexOf("#") + 1).split(".").at(-1) === last);
+      for (const target of targets) middle.add(target);
+      for (const target of targets) checks.delete(target.slice(target.lastIndexOf("#") + 1));
+      return { role: "middleware", name, sometimes: false, evidence: evidenceOf(flow.entry), runs: targets.length > 0 ? runsOf(targets) : [], setup: name === "inline function" ? hash(setup) : setup.replace(/\s+/g, " ") };
+    });
+    const allChecks = [...new Set([...scan.reachedFrom(entries)].flatMap((symbol) => checkOf(symbol) ?? []))].sort();
+    return {
+      app: route?.app ?? "",
+      method: flow.method ?? "",
+      url: route?.url ?? "",
+      label: flow.label,
+      isPage: route?.kind === "page",
+      isStartUnknown: route?.prefixUnknown ?? false,
+      entry: withoutPlace(flow.entry),
+      ...evidenceOf(flow.entry),
+      code: hash(pieces(flow.entry).join("\n")),
+      // `router.get("/", users.list)` says in one line what another function does.
+      body: hash((route?.framework === "express" ? [...pieces(flow.entry).slice(-1), ...[...(next.get(flow.entry) ?? [])].filter((symbol) => !middle.has(symbol)).flatMap(pieces).sort()] : pieces(flow.entry)).join("\n")),
+      touches: touched(flow),
+      around: [...around.flatMap(surroundings), ...own],
+      checks: [...checks.values()].sort((a, b) => (a.name < b.name ? -1 : 1)),
+      allChecks,
+      unread: flow.unknowns.length,
+      unreadAround: around.filter(({ entry }) => [...scan.reachedFrom([entry])].some((item) => unreadOwners.has(item))).length,
+    };
+  });
+
+  // `"use server"` at the top of a file makes each of its exports one.
+  const actionFiles = new Set(graph.routes.some((route) => route.framework.startsWith("next")) ? graph.files.filter(({ path, kind }) => kind !== "test" && /\.[jt]sx?$/.test(path) && USE_SERVER.test(readFileSync(join(root, path), "utf8"))).map((file) => file.path) : []);
+  const actions = graph.symbols.filter((symbol) => symbol.exported && actionFiles.has(symbol.file)).flatMap(({ id, name, file, line }) => {
+    const key = codeOf(id);
+    return key ? [{ name, key, file, line }] : [];
+  });
+
+  return {
+    requests,
+    actions,
+    // A table that only a test declares is not one of the project.
+    tables: graph.models.filter((model) => !tests.has(model.file)).map(({ id, app, name, table, file, line }) => ({ key: tableKeys.get(id) as string, app, name: plainName(name), table, file, line })),
+    services: graph.services.map(({ id, label, category }) => ({ id, label, category })),
+    limits: graph.project.limits,
+    hasUnreadRoutes: graph.project.limits.some((limit) => /\b(not shown|not analysed|not read from here)\b|^No page or API route/.test(limit)),
+    code,
+  };
+}
+
+/** `User` in `User (apps/shop)`. The folder is kept beside it. */
+const plainName = (name: string) => name.replace(/ \([^()]*\)$/, "");

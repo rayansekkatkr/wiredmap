@@ -3,13 +3,17 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { join, resolve } from "node:path";
+import { compareSnapshots } from "./diff.js";
+import { diffText } from "./diffText.js";
 import { buildTodo, emptyExplanations, validateExplanations } from "./explain.js";
 import { graphProblem, packGraph, unpackGraph, type PackedGraph } from "./pack.js";
 import { loadViewerAssets, renderHtml } from "./render.js";
-import { readText } from "./scan/files.js";
+import { discoverFiles, readText } from "./scan/files.js";
 import { ProjectTooLarge, scanProject, TOOL_VERSION } from "./scan/index.js";
 import { withoutSecrets } from "./scan/shared.js";
+import { takeSnapshot } from "./snapshot.js";
 import type { Explanations, Graph } from "./types.js";
+import { chooseVersions, Copies, type Copy, type Version, VersionError } from "./versions.js";
 
 const USAGE = `wiredmap ${TOOL_VERSION}: an evidence-backed architecture map for Next.js, Express, NestJS and FastAPI projects.
 
@@ -17,7 +21,15 @@ Usage:
   wiredmap scan [path] [--out dir] [--language en]   Analyse a project. Writes graph.json and explain-todo.json.
   wiredmap render [path] [--out dir]                 Validate explanations.json and write map.html.
   wiredmap map [path] [--out dir]                    scan, then render.
+  wiredmap diff [from] [to] [--path folder] [--out dir] [--direct]
+                                                     Compare two versions. Writes diff.json.
   wiredmap --version
+
+diff compares your last commit with your files as they are now, or the commits, branches and tags you give:
+  wiredmap diff              what you have not committed yet
+  wiredmap diff main         everything since you left main
+  wiredmap diff v1.2 v1.3    two releases
+When two branches went separate ways, the comparison starts at their last common commit. --direct compares them as they are.
 
 The project is only read, and its code is never executed.
 Output goes to <path>/.wiredmap unless --out is given.
@@ -31,32 +43,43 @@ interface Options {
   /** False for the usual `.wiredmap` folder inside the project. */
   isOutGiven: boolean;
   language: string;
+  /** For `diff`: the commits to compare, and whether to ignore their common past. */
+  versions: string[];
+  isDirect: boolean;
 }
 
-const COMMANDS = ["scan", "render", "map"];
+const COMMANDS = ["scan", "render", "map", "diff"];
 
 /** Returns the options, or what is wrong with them. */
 function parseArguments(argv: string[]): Options | string {
   const [command = "", ...rest] = argv;
   if (!COMMANDS.includes(command)) return `Unknown command "${command}". Use ${COMMANDS.join(", ")} or --help.`;
+  const isDiff = command === "diff";
+  const versions: string[] = [];
+  let isDirect = false;
   let path: string | undefined;
   let out: string | undefined;
   let language = "en";
   for (let index = 0; index < rest.length; index++) {
     const argument = rest[index] as string;
     const [name = "", joined] = argument.startsWith("--") && argument.includes("=") ? [argument.slice(0, argument.indexOf("=")), argument.slice(argument.indexOf("=") + 1)] : [argument];
-    if (name === "--out" || name === "--language") {
+    if (isDiff && argument === "--direct") isDirect = true;
+    else if (name === "--out" || (name === "--language" && !isDiff) || (name === "--path" && isDiff)) {
       const value = joined ?? rest[++index];
       if (!value || (joined === undefined && value.startsWith("-"))) return `${name} needs a value.`;
       if (name === "--out") out = value;
+      else if (name === "--path") path = value;
       else if (/^[a-z]{2,3}([-_][a-z0-9]{2,8})*$/i.test(value)) language = value;
       else return `"${value}" is not a language code, such as en, fr or pt-BR.`;
     } else if (argument.startsWith("-")) return `Unknown option "${argument}".`;
-    else if (path !== undefined) return `Give one folder, not two: "${path}" and "${argument}".`;
+    else if (isDiff) {
+      versions.push(argument);
+      if (versions.length > 2) return `Give two versions at most: "${versions.join('", "')}".`;
+    } else if (path !== undefined) return `Give one folder, not two: "${path}" and "${argument}".`;
     else path = argument;
   }
   const root = resolve(path ?? ".");
-  return { command, path: root, out: resolve(out ?? join(root, ".wiredmap")), isOutGiven: out !== undefined, language };
+  return { command, path: root, out: resolve(out ?? join(root, ".wiredmap")), isOutGiven: out !== undefined, language, versions, isDirect };
 }
 
 /** A problem the person can fix, shown without a stack trace. */
@@ -157,6 +180,48 @@ function runRender(options: Options): boolean {
   return true;
 }
 
+/** Compares two versions with the same scanner and the same rules, on copies of both. */
+function runDiff(options: Options): number {
+  const comparison = chooseVersions(options.path, options.versions, options.isDirect);
+  const copies = new Copies(comparison);
+  // Ctrl+C would leave the copies behind.
+  const stop = () => {
+    copies.remove();
+    process.exit(130);
+  };
+  process.once("SIGINT", stop).once("SIGTERM", stop);
+  try {
+    const before = copies.make("before", comparison.from);
+    const after = copies.make("after", comparison.to);
+    // A project that became large between the two would otherwise be read in two ways.
+    const sizes = [before, after].map(({ root, files }) => discoverFiles(root, { files }).isLarge);
+    const isLarge = { code: sizes.some((size) => size.code), python: sizes.some((size) => size.python) };
+    const look = ({ root, files }: Copy) => takeSnapshot(scanProject(root, { files, isLarge }), root);
+    const old = look(before);
+    const now = look(after);
+    const { renamed, changed } = copies.changes();
+    const diff = compareSnapshots(old, now, renamed);
+
+    prepareOutput(options);
+    const version = ({ name, commit }: Version) => ({ name, commit });
+    const limits = [...new Set([...old.limits, ...now.limits])];
+    const written = writeOutput(options, "diff.json", withoutSecrets(`${JSON.stringify({ schemaVersion: 1, tool: { name: "wiredmap", version: TOOL_VERSION }, folder: comparison.folder, from: version(comparison.from), to: version(comparison.to), ...(comparison.split ? { split: comparison.split } : {}), filesChanged: changed, limits, ...diff }, null, 2)}\n`));
+
+    const short = ({ name, commit }: Version) => (commit === null ? name : commit.startsWith(name) ? commit.slice(0, 7) : `${name} (${commit.slice(0, 7)})`);
+    console.log(`Compared ${short(comparison.from)} with ${short(comparison.to)}${comparison.folder ? `, in ${comparison.folder}` : ""}: ${diff.compared.before} requests before, ${diff.compared.after} after, ${changed === -1 ? "an unknown number of" : changed} file(s) changed.`);
+    if (comparison.split) console.log(`These versions went separate ways, so the comparison starts at their last common commit, ${comparison.split.base.slice(0, 7)}.`);
+    const skipped = before.skipped + after.skipped;
+    if (skipped > 0) console.log(`${skipped} file(s) could not be copied and are left out.`);
+    for (const line of diffText(diff)) console.log(withoutSecrets(line));
+    console.log("\nOnly what the scan can read is compared. Something no longer found is not proof that it was removed.");
+    console.log(`Wrote ${written}`);
+    return 0;
+  } finally {
+    process.off("SIGINT", stop).off("SIGTERM", stop);
+    copies.remove();
+  }
+}
+
 function printLeads(graph: Graph) {
   const { facts } = graph;
   const leads = [
@@ -186,6 +251,7 @@ function main(): number {
   }
   const folder = statSync(options.path, { throwIfNoEntry: false });
   if (!folder?.isDirectory()) throw new InputError(folder ? `${options.path} is a file. Give the folder of the project.` : `Path not found: ${options.path}`);
+  if (options.command === "diff") return runDiff(options);
   if (options.command === "render") return runRender(options) ? 0 : 1;
   runScan(options);
   return options.command === "scan" || runRender(options) ? 0 : 1;
@@ -207,7 +273,7 @@ try {
   process.exitCode = main();
 } catch (error) {
   const isDisk = error instanceof Error && DISK_PROBLEMS.has((error as NodeJS.ErrnoException).code ?? "");
-  if (!(error instanceof InputError) && !(error instanceof ProjectTooLarge) && !isDisk) throw error;
+  if (!(error instanceof InputError) && !(error instanceof VersionError) && !(error instanceof ProjectTooLarge) && !isDisk) throw error;
   const retried = error instanceof ProjectTooLarge ? retryWithMemory(error.needed) : null;
   if (retried === null) console.error((error as Error).message);
   process.exitCode = retried ?? 1;
