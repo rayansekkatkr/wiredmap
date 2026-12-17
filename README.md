@@ -14,7 +14,8 @@
 [![Node](https://img.shields.io/node/v/@rayansekkat/wiredmap?color=0d7671)](https://nodejs.org/)
 [![License](https://img.shields.io/npm/l/@rayansekkat/wiredmap?color=0d7671)](https://github.com/rayansekkatkr/wiredmap/blob/main/LICENSE)
 
-**[Live demo](https://rayansekkatkr.github.io/wiredmap/)** ·
+**[Website](https://rayansekkatkr.github.io/wiredmap/)** ·
+**[Live map](https://rayansekkatkr.github.io/wiredmap/demo/)** ·
 [Quick start](#quick-start) ·
 [What you get](#what-you-get) ·
 [Compare versions](#compare-two-versions) ·
@@ -26,7 +27,7 @@
 
 wiredmap scans a **Next.js**, **Express**, **NestJS** or **FastAPI** project and turns it into an interactive map: what the app is made of, what happens on each route, and what each file does in plain language. Every solid wire points to the file and line that proves it. When the scan cannot prove a link, the map says so.
 
-[![Following a request on the map, from the route to the email service](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/demo.gif)](https://rayansekkatkr.github.io/wiredmap/)
+[![Following a request on the map, from the route to the email service](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/demo.gif)](https://rayansekkatkr.github.io/wiredmap/demo/)
 
 ## Quick start
 
@@ -253,6 +254,7 @@ Explanations and file paths do end up in `map.html`, so read it before sharing i
 - When several schemas of a monorepo have a table of the same name, the one a query uses is told by the client that the code imports, then by the package or folder it is in. When that does not settle it, the map says so.
 - Next.js Server Actions are followed from the pages that use them, but not shown as requests of their own.
 - `diff` compares what runs around a request, in which order and for which addresses, which functions with a name such as `requireUser` its code leads to, and what it reaches. It does not compare a condition written in the code, such as a test on the owner of a row. For that reason it lists, to be read, the handlers and exported Server Actions whose own code changed, and the functions behind a request that use a table and changed. A condition in any other function is not listed. A protection can also keep its name and lose its effect, so read those whose code changed.
+- In a page or a layout, `diff` looks for names that could be about who may see it, such as `auth`, `session` or `redirect`. When one appears or goes, it says where to look, and not what the condition does. A layout in which no such name is found is listed as a layout, and not as a protection.
 - "No protection recognised" goes by roles and names. A public page has none, and a middleware with a name that says nothing, such as `handle`, is not counted as one.
 - `diff` reads both versions, so it takes about twice as long as a scan. It keeps a copy of both in a temporary folder while it runs.
 - `.vue`, `.svelte` and `.astro` files are not read.
@@ -434,7 +436,8 @@ src/
 viewer/             The map interface (React Flow and dagre)
 skills/wiredmap/    The Agent Skill
 test/               Test suite and fixtures
-demo/               Explanations and build script for the live demo
+website/            The page at rayansekkatkr.github.io/wiredmap
+demo/               Builds that page and the live map beside it
 eval/               Accuracy checks and hand-written expectations
 docs/decisions.md   Why the project is built this way
 docs/npm/README.md  The README shown on npm

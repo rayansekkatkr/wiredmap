@@ -6,9 +6,9 @@
 
 Turns a **Next.js**, **Express**, **NestJS** or **FastAPI** project into an interactive map: what the app is made of, and what happens on each route, down to the tables and services it reaches. Every solid wire points to the file and line that proves it. When the scan cannot prove a link, the map says so.
 
-**[Open the live demo](https://rayansekkatkr.github.io/wiredmap/)**, with nothing to install.
+**[Open the live map](https://rayansekkatkr.github.io/wiredmap/demo/)**, with nothing to install.
 
-[![Following a request on the map](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/demo.gif)](https://rayansekkatkr.github.io/wiredmap/)
+[![Following a request on the map](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/demo.gif)](https://rayansekkatkr.github.io/wiredmap/demo/)
 
 ## Use it
 
