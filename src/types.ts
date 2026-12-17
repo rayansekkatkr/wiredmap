@@ -93,8 +93,11 @@ export interface RouteNode {
 }
 
 export interface ModelNode {
+  /** `model:User`. When several services have a table of this name, the others name their folder as well. */
   id: string;
   name: string;
+  /** Folder of the package that declares it, empty at the root. */
+  app: string;
   table: string;
   fieldCount: number;
   file: string;

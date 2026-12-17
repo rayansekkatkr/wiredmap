@@ -101,7 +101,7 @@ const packedGraph = shape<PackedGraph>({
     methods: listOf(text), groups: listOf(text), layouts: listOf(text), entrySymbols: listOf(text), prefixUnknown: optional(flag),
     handlers: listOf(shape<RouteHandler>({ method: optional(text), entries: listOf(text), file: text, around: listOf(shape<AroundRef>({ entry: text, role, sometimes: optional(flag) })) })),
   })),
-  models: listOf(shape<ModelNode>({ id: text, name: text, table: text, fieldCount: count, file: text, line: count })),
+  models: listOf(shape<ModelNode>({ id: text, name: text, app: text, table: text, fieldCount: count, file: text, line: count })),
   services: listOf(shape<ServiceNode>({
     id: text, pkg: text, label: text,
     category: oneOf<ServiceCategory>({ email: true, payments: true, ai: true, auth: true, database: true, analytics: true, storage: true, monitoring: true, messaging: true }),

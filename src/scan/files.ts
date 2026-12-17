@@ -9,7 +9,14 @@ const ALWAYS_IGNORED_DIRS = new Set([".git", "node_modules", ".next", "dist", "b
 /** Above this many files of a language, its tests are left out to save time and memory. */
 const LARGE_PROJECT = 3000;
 /** Secrets and generated output never reach the parser, even when committed by mistake. */
-const NEVER_READ = /(^|\/)\.env(\.|$)|\.(pem|key|p12|pfx)$|(^|\/)(id_rsa|id_ed25519)$/;
+export const NEVER_READ = /(^|\/)\.env(\.|$)|\.(pem|key|p12|pfx)$|(^|\/)(id_rsa|id_ed25519)$/;
+
+export interface ScanOptions {
+  /** The files to consider, relative to the folder, instead of asking Git. */
+  files?: string[];
+  /** Whether a project counts as large. Comparing two versions needs the same answer for both. */
+  isLarge?: { code: boolean; python: boolean };
+}
 
 export interface DiscoveredFiles {
   /** JavaScript and TypeScript. */
@@ -20,6 +27,7 @@ export interface DiscoveredFiles {
   manifests: string[];
   /** Interface files in a format that is not read, such as `.vue`. They may use code that then looks unused. */
   unreadInterfaces: number;
+  isLarge: { code: boolean; python: boolean };
   /** Tests left out because the project is large. No route goes through them. */
   skippedTests: number;
   /** Size of the JavaScript and TypeScript to read, in bytes. */
@@ -35,7 +43,7 @@ export const readText = (path: string) => readFileSync(path, "utf8").replace(/^\
  * filter just to list changed files. They are emptied, so that scanning a project never runs anything it contains.
  */
 const overrides = new Map<string, Record<string, string>>();
-function safeSettings(root: string): Record<string, string> {
+export function safeSettings(root: string): Record<string, string> {
   const known = overrides.get(root);
   if (known) return known;
   const settings: [string, string][] = [["core.fsmonitor", "false"], ["diff.autoRefreshIndex", "false"]];
@@ -60,7 +68,7 @@ function safeSettings(root: string): Record<string, string> {
 }
 
 /** Argument array and no shell: a repository path can never become a command. */
-function git(root: string, args: string[]): string | null {
+export function git(root: string, args: string[]): string | null {
   try {
     return execFileSync("git", ["-C", root, "-c", "core.fsmonitor=false", ...args], { maxBuffer: 256 * 1024 * 1024, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...safeSettings(root) } });
   } catch {
@@ -68,7 +76,7 @@ function git(root: string, args: string[]): string | null {
   }
 }
 
-const splitNul = (output: string | null) => (output ?? "").split("\0").filter(Boolean);
+export const splitNul = (output: string | null) => (output ?? "").split("\0").filter(Boolean);
 
 /** Tracked files plus new ones Git does not ignore: an agent's latest work is often not committed yet. */
 function gitFiles(root: string): string[] | null {
@@ -96,12 +104,12 @@ function isBundled(root: string, path: string): boolean {
 }
 
 /** False for a file deleted but still tracked, and for a symbolic link, which could point outside the project. */
-function isRegularFile(path: string): boolean {
+export function isRegularFile(path: string): boolean {
   return lstatSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
 /** Tells the folders that are really in the project from the ones reached through a link, which could lead outside. */
-function folderCheck(root: string): (path: string) => boolean {
+export function folderCheck(root: string): (path: string) => boolean {
   const start = realpathSync(root);
   const known = new Map<string, boolean>([[".", true]]);
   const check = (folder: string): boolean => {
@@ -196,9 +204,9 @@ function importedByApp(root: string, kept: string[], left: string[]): Set<string
   return found;
 }
 
-export function discoverFiles(root: string): DiscoveredFiles {
+export function discoverFiles(root: string, options: ScanOptions = {}): DiscoveredFiles {
   const inProject = folderCheck(root);
-  const all = (gitFiles(root) ?? walk(root)).filter(inProject);
+  const all = (options.files ?? gitFiles(root) ?? walk(root)).filter(inProject);
   const code: string[] = [];
   const python: string[] = [];
   const prismaSchemas: string[] = [];
@@ -226,8 +234,9 @@ export function discoverFiles(root: string): DiscoveredFiles {
   const beforeRoutes = (path: string) => path.replace(/(^|\/)app\/(.+\/)?(page|layout|route)(\.[jt]sx?)$|(^|\/)pages\/.+\/([^/]+)$/, "$1$5$3$4$6");
   const isTest = (full: string) => ((path: string) => /\.(test|spec|stories|cy)\.[cm]?[jt]sx?$|(^|\/)(__tests__|__mocks__|tests?|e2e|cypress)\/|(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$/.test(path))(beforeRoutes(full));
   let skippedTests = 0;
-  for (const list of [code, python]) {
-    if (list.length <= LARGE_PROJECT) continue;
+  const isLarge = { code: code.length > LARGE_PROJECT, python: python.length > LARGE_PROJECT };
+  for (const [list, kind] of [[code, "code"], [python, "python"]] as const) {
+    if (!(options.isLarge ?? isLarge)[kind]) continue;
     const left = list.filter(isTest);
     const others = list.filter((path) => !isTest(path));
     const used = importedByApp(root, others, left);
@@ -236,7 +245,7 @@ export function discoverFiles(root: string): DiscoveredFiles {
     list.splice(0, list.length, ...kept);
   }
   const codeBytes = code.reduce((sum, path) => sum + lstatSync(join(root, path)).size, 0);
-  return { skippedTests, codeBytes, code: code.sort(), python: python.sort(), prismaSchemas: prismaSchemas.sort(), manifests: manifests.sort(), unreadInterfaces, ignoredCount };
+  return { isLarge, skippedTests, codeBytes, code: code.sort(), python: python.sort(), prismaSchemas: prismaSchemas.sort(), manifests: manifests.sort(), unreadInterfaces, ignoredCount };
 }
 
 export function hashContent(text: string): string {

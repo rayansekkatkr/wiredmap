@@ -7,6 +7,7 @@ import { serviceFor, validationFor, packageRoot } from "./packages.js";
 import { Addresses } from "./addresses.js";
 import { type AddressRule, buildPagesRoutes, buildRoutes, classifyFile, compareSpecificity, HTTP_METHODS, middlewareMatcher, routeMatcher, runsFor, samplePath } from "./next.js";
 import { modelFromClass, ormOperation, type OrmFlavour } from "./orm.js";
+import type { TableChoice, TableNames } from "./tables.js";
 import { delegateName, isInside, operationKind } from "./prismaSchema.js";
 import { discoverServerRoutes, nameRoutes } from "./server.js";
 import { DATABASE_HANDLE, DATABASE_NAME, isRegistry, METRICS_PACKAGE, REGISTRY_NOTE, SHARED_STATE, testsUsedByApp, withoutLogin } from "./shared.js";
@@ -38,7 +39,8 @@ const LOG_METHODS = new Set("log info warn error debug trace fatal".split(" "));
 /** Method names that hardly anything but a database has. */
 const DATABASE_CALLS = new Set("findOne findMany findFirst findUnique findById findByPk findAndCountAll insertOne insertMany updateOne updateMany replaceOne deleteOne deleteMany findOneAndUpdate findOneAndDelete findOneAndReplace countDocuments bulkWrite aggregate executeQuery executeSql query queryRow execute".split(" "));
 
-export type ImportTarget = { type: "file"; file: string } | { type: "package"; pkg: string } | { type: "asset" } | { type: "unresolved"; specifier: string };
+/** `client` is the folder of a Prisma client that the project generates. */
+export type ImportTarget = { type: "file"; file: string } | { type: "package"; pkg: string; client?: string } | { type: "asset" } | { type: "unresolved"; specifier: string };
 
 /** Links that lead from one piece of code to another. */
 const FOLLOWED: ReadonlySet<EdgeKind> = new Set(["calls", "renders", "references", "instantiates", "dynamic-import", "side-effect-import", "reexports"]);
@@ -87,6 +89,9 @@ export interface FileInfo {
   values: Map<string, Node>;
 }
 
+/** Start and end in the text of a file. */
+export type CodeRange = [number, number];
+
 export interface AnalysisResult {
   symbolForExport: (file: string, name: string) => string;
   /** Files that pass exports through, which symbol-level links skip over. */
@@ -111,6 +116,8 @@ export interface AnalysisResult {
   /** Files in a folder called `test` that the app itself uses. */
   usedTests: Set<string>;
   limits: string[];
+  /** Where the code of each symbol is written in its file. */
+  code: Map<string, CodeRange[]>;
 }
 
 /** `"imports": { "@/": "./" }` in `deno.json`. Packages named there keep their own name. */
@@ -201,6 +208,8 @@ export interface ProjectContext {
   dependencies: Set<string>;
   /** Packages of the same monorepo inside the scanned folder, with what each gives for a subpath. */
   localPackages: Map<string, LocalPackage>;
+  tables: TableNames;
+  tableChoice: TableChoice;
 }
 
 /** Where an internal specifier points before checking that anything exists there. */
@@ -253,8 +262,12 @@ function createResolver(root: string, rootOptions: ts.CompilerOptions, scanned: 
     directoryExists: (path) => inside(path) && existsSync(path) && statSync(path).isDirectory(),
   };
   const cache = new Map<string, ImportTarget>();
-  const isGenerated = (specifier: string, fromFile: string, options: ts.CompilerOptions) =>
-    context.generatedClients.length > 0 && !context.dependencies.has(specifier.split("/")[0] as string) && candidatePaths(specifier, fromFile, root, options).some((path) => isInside(path, context.generatedClients));
+  /** The folder of the generated client that an import names. */
+  const generatedIn = (specifier: string, fromFile: string, options: ts.CompilerOptions) => {
+    if (context.generatedClients.length === 0 || context.dependencies.has(specifier.split("/")[0] as string)) return undefined;
+    const paths = candidatePaths(specifier, fromFile, root, options);
+    return context.generatedClients.find((folder) => paths.some((path) => isInside(path, [folder])));
+  };
   const sourceAt = (paths: string[]) =>
     paths.flatMap((path) => [path, ...["ts", "tsx", "mts", "js", "jsx", "mjs", "cjs"].flatMap((extension) => [`${path}.${extension}`, `${path}/index.${extension}`])]).find((path) => scanned.has(path)) ?? null;
   return (written: string, fromFile: string): ImportTarget => {
@@ -267,13 +280,14 @@ function createResolver(root: string, rootOptions: ts.CompilerOptions, scanned: 
     let result: ImportTarget;
     const fromFolder = /^[\w@]/.test(specifier) && !matchesPathAlias(specifier, options) ? sourceAt(candidatePaths(specifier, fromFile, root, options)) : null;
     // No package can be called `@/lib`, `~/lib`, `#lib` or `$lib`. An alias declared where the scan does not look stays unresolved.
-    const internal = /^([./~#$]|@\/)/.test(specifier) || matchesPathAlias(specifier, options) || isGenerated(specifier, fromFile, options);
+    const client = generatedIn(specifier, fromFile, options);
+    const internal = /^([./~#$]|@\/)/.test(specifier) || matchesPathAlias(specifier, options) || client !== undefined;
     const packageName = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
     if (fromFolder && !context.dependencies.has(packageName)) {
       result = { type: "file", file: fromFolder };
-    } else if (internal && isGenerated(specifier, fromFile, options)) {
+    } else if (client !== undefined) {
       // Generated code is usually ignored by Git, so recognise it by where the schema says it goes.
-      result = { type: "package", pkg: "@prisma/client" };
+      result = { type: "package", pkg: "@prisma/client", client };
     } else if (!internal && context.localPackages.has(packageName)) {
       const file = localPackageFile(context.localPackages.get(packageName) as LocalPackage, specifier.slice(packageName.length), scanned);
       result = file ? { type: "file", file } : ASSET_SPECIFIER.test(specifier) ? { type: "asset" } : { type: "unresolved", specifier };
@@ -1285,9 +1299,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       return decorator ? (packageOf(item.info, decorator.getNameNode())?.pkg ?? null) : null;
     });
     if (!found) continue;
-    // Two folders can each have a `User` entity, one per database.
-    if ([...modelsBySymbol.values()].some(({ model }) => model.id === found.model.id)) found.model = { ...found.model, id: `${found.model.id} (${item.info.path})`, name: `${found.model.name} (${item.info.path})` };
-    modelsBySymbol.set(item.id, found);
+    modelsBySymbol.set(item.id, { ...found, model: context.tables.add(found.model) });
   }
   for (const info of infos.values()) {
     for (const [name, value] of info.values) {
@@ -1298,7 +1310,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
         return from?.pkg === "mongoose" && from.name === "model";
       });
       const title = call ? constString(info, (unwrapExpression(call) as import("ts-morph").CallExpression).getArguments()[0]) : null;
-      if (title) modelsBySymbol.set(`${info.path}#${name}`, { flavour: "mongoose", model: { id: `model:${title}`, name: title, table: title, fieldCount: 0, file: info.path, line: value.getStartLineNumber() } });
+      if (title) modelsBySymbol.set(`${info.path}#${name}`, { flavour: "mongoose", model: context.tables.known(title, info.path) ?? context.tables.add({ id: "", name: title, table: title, fieldCount: 0, file: info.path, line: value.getStartLineNumber() }) });
     }
   }
 
@@ -1666,7 +1678,29 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
   const edges = new Map<string, Edge>();
   const unknowns: UnknownNote[] = startUnknowns;
   const services = new Map<string, ServiceNode>();
-  const modelByDelegate = new Map(models.map((model) => [delegateName(model.name), model]));
+  const modelsByDelegate = new Map<string, ModelNode[]>();
+  for (const model of models) {
+    const delegate = delegateName(model.name.replace(/ \(.*/, ""));
+    (modelsByDelegate.get(delegate) ?? modelsByDelegate.set(delegate, []).get(delegate))?.push(model);
+  }
+  /** The file that makes the Prisma client, or the one that uses it. */
+  function clientFileOf(info: FileInfo, node: Node): string {
+    let start = unwrapExpression(node);
+    const holder = instanceClass(info, start);
+    if (holder) return holder.info.path;
+    while (Node.isCallExpression(start) || Node.isPropertyAccessExpression(start)) start = unwrapExpression(start.getExpression());
+    const symbol = resolveValue(info, start);
+    return symbol ? symbol.slice(0, symbol.lastIndexOf("#")) : info.path;
+  }
+
+  /** The table behind `db.user`, where `client` is `db`. */
+  function tableOf(delegate: string, info: FileInfo, client: Node): ModelNode | null {
+    const candidates = modelsByDelegate.get(delegate) ?? [];
+    if (candidates.length < 2) return candidates[0] ?? null;
+    const maker = clientFileOf(info, client);
+    const generated = [...(infos.get(maker)?.bindings.values() ?? [])].flatMap(({ target }) => (target.type === "package" && target.client !== undefined ? [target.client] : []));
+    return context.tableChoice.choose(candidates, [maker, info.path], generated[0]);
+  }
 
   /** A spot in a file, for links recorded after its nodes are gone. */
   interface Place {
@@ -1766,11 +1800,14 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
   /** Symbols made for local values that a route inside the same function uses. */
   const aroundRegions = new Map<ts.Node, string>();
 
+  const code: AnalysisResult["code"] = new Map();
+
   function walkOwner(info: FileInfo, ownerName: string, roots: Node[]) {
     /** Code that will be read later, as a symbol of its own. */
     const kept: Node[] = [];
     const owner = `${info.path}#${ownerName}`;
     const file = info.path;
+    (code.get(owner) ?? code.set(owner, []).get(owner))?.push(...roots.map((root): CodeRange => [root.getStart(), root.getEnd()]));
     const visit = (node: Node) => {
       if (!claimed.has(node.compilerNode)) visitNode(node);
     };
@@ -1926,7 +1963,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
      */
     function noteSuspect(callee: import("ts-morph").PropertyAccessExpression, start: Node) {
       const object = unwrapExpression(callee.getExpression());
-      const table = Node.isPropertyAccessExpression(object) ? modelByDelegate.get(object.getName()) : undefined;
+      const table = Node.isPropertyAccessExpression(object) ? (tableOf(object.getName(), info, object.getExpression()) ?? undefined) : undefined;
       const isPrismaShape = table !== undefined && operationKind(callee.getName()) !== null;
       const names: string[] = [];
       for (let current: Node = object; ; ) {
@@ -2117,14 +2154,15 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
         return;
       }
       if (name.startsWith("$")) return;
-      const model = modelByDelegate.get(name);
+      const candidates = modelsByDelegate.get(name) ?? [];
+      const model = tableOf(name, info, object);
       const holder = model ? null : instanceClass(info, object);
       if (holder && memberTargets(holder, name)) {
         handleMember(access, object, name);
         return;
       }
       if (!model) {
-        addUnknown(file, owner, access, "unknown-model", name);
+        addUnknown(file, owner, access, "unknown-model", candidates.length > 1 ? `Several schemas have a table called ${name}, and which one this is could not be settled` : name);
         return;
       }
       const parent = access.getParent();
@@ -2636,5 +2674,6 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     backgroundEntries: server.backgroundEntries,
     usedTests,
     limits: server.limits,
+    code,
   };
 }

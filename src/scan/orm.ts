@@ -28,7 +28,7 @@ export function ormOperation(flavour: OrmFlavour, operation: string): "read" | "
 const snakeCase = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
 
 /** A TypeORM `@Entity()` or Nest Mongoose `@Schema()` class is a table or a collection. */
-export function modelFromClass(file: string, declaration: ClassDeclaration, decoratorPackage: (name: string) => string | null): { model: ModelNode; flavour: OrmFlavour } | null {
+export function modelFromClass(file: string, declaration: ClassDeclaration, decoratorPackage: (name: string) => string | null): { model: Omit<ModelNode, "app">; flavour: OrmFlavour } | null {
   const name = declaration.getName();
   if (!name) return null;
   for (const decorator of declaration.getDecorators()) {

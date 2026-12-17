@@ -126,6 +126,41 @@ describe("Python links", () => {
     expect(ops("DELETE /first")).toEqual([{ name: "User", ops: ["delete", "select"] }]);
     expect(found.flows.find((item) => item.id === "GET /ping")?.databaseFreeConfirmed).toBe(true);
   });
+  it("does not take a method of a shared object for all of them, and still follows what built it", () => {
+    const found = scanFiles({
+      "requirements.txt": "fastapi\nsqlmodel\nstripe\n",
+      "models.py": "from sqlmodel import Field, SQLModel\nclass User(SQLModel, table=True):\n    id: int = Field(primary_key=True)\n",
+      "crud.py": [
+        "import stripe",
+        "from sqlmodel import Session, select",
+        "from models import User",
+        "class Users:",
+        "    def __init__(self, model, client):",
+        "        self.client = client",
+        "    def first(self, db: Session):",
+        "        return db.exec(select(User)).first()",
+        "    def create(self, db: Session):",
+        "        db.add(User())",
+        "users = Users(User, stripe.StripeClient('x'))",
+      ].join("\n"),
+      "main.py": [
+        "from fastapi import FastAPI",
+        "from crud import users",
+        "app = FastAPI()",
+        "@app.get('/first')",
+        "def first(db):",
+        "    return users.first(db)",
+        "@app.post('/any')",
+        "def any(run):",
+        "    return run(users)",
+      ].join("\n"),
+    });
+    const touches = (id: string) => found.flows.find((item) => item.id === id)?.touches;
+    expect(touches("GET /first")?.models).toEqual([{ name: "User", ops: ["select"] }]);
+    expect(touches("GET /first")?.services).toContain("Stripe");
+    // Handed over as a whole, the object can have any of its methods called.
+    expect(touches("POST /any")?.models).toEqual([{ name: "User", ops: ["add", "select"] }]);
+  });
   it("reads new syntax, and says so when it cannot read a file", () => {
     expect(parsePython("try:\n    pass\nexcept A, B:\n    pass\ntype X = int\ndef f[T](a: T) -> T: ...\n").hasErrors).toBe(false);
     const broken = scanFiles({ "main.py": "from fastapi import FastAPI\napp = FastAPI()\n@app.get('/x')\ndef x():\n    return (1\n" });

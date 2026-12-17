@@ -7,6 +7,7 @@ import { pythonServiceFor } from "./packages.js";
 import { annotation, childOf, children, descendants, dotted, parsePython, readArguments, readAssignment, readImport, readParameters, stringValue, unwrap, type Arguments, type Parameter } from "./pythonTree.js";
 import { groupRoutes, joinPath } from "./server.js";
 import { DATABASE_HANDLE, DATABASE_NAME, isRegistry, REGISTRY_NOTE, SHARED_STATE, testsUsedByApp, withoutLogin } from "./shared.js";
+import type { TableNames } from "./tables.js";
 
 /** Standard library modules, so that a project file with the same name is not mistaken for them. */
 const STANDARD = new Set("abc argparse array ast asyncio base64 binascii bisect builtins calendar collections concurrent contextlib contextvars copy csv ctypes dataclasses datetime decimal difflib email enum errno fnmatch functools gc getpass glob gzip hashlib heapq hmac html http importlib inspect io ipaddress itertools json keyword logging math mimetypes multiprocessing numbers operator os pathlib pickle pkgutil platform pprint queue random re secrets select shlex shutil signal smtplib socket sqlite3 ssl stat statistics string struct subprocess sys tempfile textwrap threading time timeit tomllib traceback types typing unicodedata unittest urllib uuid warnings weakref xml zipfile zlib zoneinfo __future__".split(" "));
@@ -98,9 +99,11 @@ export interface PythonAnalysis {
   /** Files meant to be run by hand, with `if __name__ == "__main__"`. */
   scriptFiles: Set<string>;
   limits: string[];
+  /** Where the code of each symbol is written in its file. */
+  code: Map<string, [number, number][]>;
 }
 
-export function analyzePython(root: string, paths: string[]): PythonAnalysis {
+export function analyzePython(root: string, paths: string[], tableNames: TableNames): PythonAnalysis {
   const files = new Map<string, PythonFile>();
   const known = new Set(paths);
   const importGraph = new Map<string, Set<string>>();
@@ -526,9 +529,9 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   const isPydantic = (id: string) => packageBases(id).some((base) => (/^pydantic/.test(base.pkg) && base.name === "BaseModel") || (base.pkg.startsWith("sqlmodel") && base.name === "SQLModel"));
   const isSettings = (id: string) => packageBases(id).some((base) => /^pydantic/.test(base.pkg) && base.name === "BaseSettings");
 
+  const code: PythonAnalysis["code"] = new Map();
   const tables = new Map<string, ModelNode>();
   function findTables() {
-    const names = new Set<string>();
     for (const file of files.values()) {
       // Migrations and tests redeclare tables for their own use.
       if (classifyPython(file.path, usedTests.has(file.path)) !== "logic") continue;
@@ -548,9 +551,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
         });
         const columns = [...item.fields.values()].filter((field) => /\b(Column|mapped_column|Field|relationship|Relationship)\s*\(/.test(field.value ? word(file, field.value) : "") || /^Mapped\b/.test(field.type ? word(file, field.type) : ""));
         if (!isSqlModel && !(declarative && !isAbstract && !isParent && (literal("__tablename__") !== null || columns.length > 0)) && !(literal("__tablename__") !== null && columns.length > 0)) continue;
-        const name = names.has(item.name) ? `${item.name} (${file.path})` : item.name;
-        names.add(item.name);
-        tables.set(item.id, { id: `model:${name}`, name, table: literal("__tablename__") ?? (isSqlModel ? item.name.toLowerCase() : item.name), fieldCount: isSqlModel ? item.fields.size : columns.length, file: file.path, line: lineOf(file, childOf(item.node, "VariableName") as SyntaxNode) });
+        tables.set(item.id, tableNames.add({ id: "", name: item.name, table: literal("__tablename__") ?? (isSqlModel ? item.name.toLowerCase() : item.name), fieldCount: isSqlModel ? item.fields.size : columns.length, file: file.path, line: lineOf(file, childOf(item.node, "VariableName") as SyntaxNode) }));
       }
     }
   }
@@ -1074,6 +1075,8 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   const passed = new Map<string, string>();
   const routerAt = new Map<string, string>();
   const regionNames = new Map<string, number>();
+  /** `service = Service(client)`: what is passed in matters too, so it is kept apart under a name of its own. */
+  const builtWith = new Map<string, string>();
 
   function addRegion(scope: Scope, name: string, nodes: SyntaxNode[], parameters?: Parameter[]): string {
     const count = (regionNames.get(`${scope.file.path}#${name}`) ?? 0) + 1;
@@ -1447,8 +1450,10 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   const methodOf = (classId: string, name: string) => lineage(classId).map((item) => item.methods.get(name)).find((method) => method !== undefined);
 
   /** `start` is the scope of the code that `owner` stands for. What is declared above it belongs to the function around. */
-  function walk(scope: Scope, owner: string, roots: SyntaxNode[], start: Scope = scope) {
+  function walk(scope: Scope, owner: string, roots: SyntaxNode[], within?: Scope) {
     const { file } = scope;
+    const start = within ?? scope;
+    if (!within) (code.get(owner) ?? code.set(owner, []).get(owner))?.push(...roots.map((root): [number, number] => [root.from, root.to]));
 
     const visit = (node: SyntaxNode, isRoot = false) => {
       if (!isRoot && claimed.has(keyOf(file, node))) return;
@@ -1677,7 +1682,8 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
       const method = methodOf(classId, name);
       if (method) {
         addEdge(owner, method.id, usage, "proven", file, node, name);
-        if (holder && hasArguments(holder)) addEdge(owner, holder, "references", "proven", file, node);
+        // The object itself would lead to every method of its class.
+        if (holder && builtWith.has(holder)) addEdge(owner, builtWith.get(holder) as string, "references", "proven", file, node);
         return true;
       }
       const field = lineage(classId).map((item) => item.fields.get(name)).find((item) => item !== undefined);
@@ -1692,13 +1698,6 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
         return true;
       }
       return false;
-    }
-
-    /** `service = Service(client)`: what is passed in matters too. */
-    function hasArguments(id: string) {
-      const value = valueOf(id)?.value;
-      const list = value && unwrap(value).name === "CallExpression" ? childOf(unwrap(value), "ArgList") : undefined;
-      return list !== undefined && children(list).length > 2;
     }
 
     /** `os.environ["NAME"]` and `os.environ.get("NAME")` are read where the name is written. */
@@ -1903,6 +1902,13 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   const handlers = new Set(routes.flatMap((route) => route.handlers.flatMap((handler) => handler.entries)));
 
   for (const file of files.values()) {
+    for (const [name, { value }] of file.values) {
+      const made = value && unwrap(value);
+      const list = made && made.name === "CallExpression" ? childOf(made, "ArgList") : undefined;
+      if (made && list && children(list).length > 2 && typeOf(fileScope(file), made)?.kind === "instance") builtWith.set(`${file.path}#${name}`, addRegion(fileScope(file), `${name}.arguments`, [list]));
+    }
+  }
+  for (const file of files.values()) {
     const scope = fileScope(file);
     const top = `${file.path}#${MODULE_SYMBOL}`;
     for (const fn of file.functions.values()) {
@@ -1939,6 +1945,8 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
     for (const [name, held] of file.values) {
       const id = `${file.path}#${name}`;
       if (held.value) walk(scope, id, [held.value]);
+      const given = builtWith.get(id);
+      if (given) addEdge(id, given, "references", "proven", file, held.node, name);
     }
     const declarations = new Set(["FunctionDefinition", "ClassDefinition", "DecoratedStatement", "ImportStatement"]);
     const rest = (statements: SyntaxNode[]) => {
@@ -1998,6 +2006,7 @@ export function analyzePython(root: string, paths: string[]): PythonAnalysis {
   if (partial > 0) limits.push(`${partial} Python route(s) are shown without the start of their address, which the scan could not read.`);
   if (paths.length > 0) limits.push("In Python, rows loaded through a relationship (user.items) are not counted as a read of the other table.");
   return {
+    code,
     files: paths,
     edges: [...edges.values()],
     unknowns,

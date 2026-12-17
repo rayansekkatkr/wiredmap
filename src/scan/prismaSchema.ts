@@ -2,8 +2,8 @@ import { posix } from "node:path";
 import type { ModelNode } from "../types.js";
 
 /** Reads model blocks without Prisma tooling, so scanning needs no install. */
-export function parsePrismaSchema(file: string, source: string): ModelNode[] {
-  const models: ModelNode[] = [];
+export function parsePrismaSchema(file: string, source: string): Omit<ModelNode, "app">[] {
+  const models: Omit<ModelNode, "app">[] = [];
   const lines = source.split(/\r?\n/);
   for (let index = 0; index < lines.length; index++) {
     const open = lines[index]?.match(/^\s*model\s+(\w+)\s*\{/);
