@@ -1,5 +1,5 @@
-import type { Addresses } from "./addresses.js";
-import type { FileKind, RouteHandler, RouteNode } from "../types.js";
+import { Addresses } from "./addresses.js";
+import type { Coverage, FileKind, RouteHandler, RouteNode } from "../types.js";
 import { appFolder } from "./shared.js";
 
 export const HTTP_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
@@ -219,18 +219,24 @@ export function findNestedApps(files: string[]): string[] {
 
 /** Compiles `/blog/[slug]` into a matcher for concrete paths such as `/blog/hello`. */
 export function routeMatcher(url: string): RegExp {
-  const pattern = url
+  return new RegExp(`^${routePattern(url) || "/"}/?$`);
+}
+/** The addresses that begin with those of a route, then with `/`, or with what `next` says. */
+export function startOfRoute(url: string, next = ""): RegExp {
+  return new RegExp(`^${routePattern(url)}${next ? `/${literal(next)}` : "(/|$)"}`);
+}
+const literal = (text: string) => text.replace(/[.*+?^${}()|\\]/g, "\\$&");
+const routePattern = (url: string) =>
+  url
     .split("/")
     .map(bracketSegment)
     .map((segment) => {
       if (/^\[\[\.\.\..+\]\]$/.test(segment)) return "(?:/.*)?";
       if (/^\[\.\.\..+\]$/.test(segment)) return "/.+";
       if (/^\[.+\]$/.test(segment)) return "/[^/]+";
-      return segment ? `/${segment.replace(/[.*+?^${}()|\\]/g, "\\$&")}` : "";
+      return segment ? `/${literal(segment)}` : "";
     })
     .join("");
-  return new RegExp(`^${pattern || "/"}/?$`);
-}
 
 /** Compiles one `matcher` of a Next.js middleware, such as `/admin/:path*` or `/((?!api|_next).*)`. Null when it is not valid. */
 export function middlewareMatcher(source: string): RegExp | null {
@@ -308,6 +314,31 @@ function canMeet([a, ...restA]: Segment[], [b, ...restB]: Segment[]): boolean {
   return (typeof a === "object" || typeof b === "object" || a === b) && canMeet(restA, restB);
 }
 
+function ownAddresses(addresses: Addresses, url: string, all: string[]) {
+  const segments = segmentsOf(url);
+  const others = all.filter((item) => compareSpecificity(item, url) < 0).map(segmentsOf).filter((other) => canMeet(segments, other));
+  return addresses.without(addresses.route(segments), others.map((other) => addresses.route(other)));
+}
+
+/** Whether something that runs for a part of a route runs for the same part in two versions. When it cannot be told, they differ. */
+export function isSameCoverage(url: string, a: Coverage, b: Coverage, all: string[] = []): boolean {
+  if (a.when !== b.when) return false;
+  const patterns = ({ runs, except }: Coverage) => JSON.stringify([runs, except]);
+  if (patterns(a) === patterns(b)) return true;
+  const addresses = new Addresses();
+  const own = ownAddresses(addresses, url, all);
+  return [...new Set([...a.runs, ...b.runs].map((rule) => rule.when))].every((when) => {
+    const [first, second] = [a, b].map(({ runs, except }) => {
+      const read = (list: string[]) => list.map((item) => addresses.expression(new RegExp(item)));
+      return { among: read(runs.filter((rule) => rule.when === when).map((rule) => rule.matches)), except: read(except) };
+    }) as [Read, Read];
+    return isComplete(first) && isComplete(second) && addresses.isSame(own, first, second) === true;
+  });
+}
+type Expression = NonNullable<ReturnType<Addresses["expression"]>>;
+type Read<Item = Expression | null> = { among: Item[]; except: Item[] };
+const isComplete = (read: Read): read is Read<Expression> => ![...read.among, ...read.except].includes(null);
+
 /**
  * Whether something runs for a route: for every request it answers, for some of them, or never.
  * `/blog/[slug]` also answers `/blog/public`, so every address counts, not an example. What cannot be settled is `sometimes`.
@@ -320,8 +351,7 @@ export function runsFor(addresses: Addresses, rules: AddressRule[], url: string,
     if (sure.some((rule) => rule.matcher.test(url))) return "always";
     return rules.some((rule) => rule.matcher.test(url)) ? "sometimes" : "never";
   }
-  const others = all.filter((item) => compareSpecificity(item, url) < 0).map(segmentsOf).filter((other) => canMeet(segments, other));
-  const own = addresses.without(addresses.route(segments), others.map((other) => addresses.route(other)));
+  const own = ownAddresses(addresses, url, all);
   const read = (items: AddressRule[]) => {
     const texts = items.map((rule) => addresses.expression(rule.matcher));
     return texts.every((item) => item !== null) ? addresses.share(own, texts) : null;

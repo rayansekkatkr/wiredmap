@@ -1,8 +1,8 @@
 import { Node, SyntaxKind, type CallExpression, type ClassDeclaration, type Decorator, type Identifier } from "ts-morph";
-import type { AroundRef, RouteHandler, RouteNode, UnknownReason } from "../types.js";
+import type { AroundRef, Coverage, RouteHandler, RouteNode, UnknownReason } from "../types.js";
 import type { ClassInfo, FileInfo } from "./analyze.js";
 import { Addresses } from "./addresses.js";
-import { routeMatcher, runsFor, samplePath } from "./next.js";
+import { routeMatcher, runsFor, samplePath, startOfRoute } from "./next.js";
 import { appFolder } from "./shared.js";
 
 /** What the analyser lends to route discovery. */
@@ -49,6 +49,13 @@ const nameOf = (symbolId: string) => symbolId.slice(symbolId.lastIndexOf("#") + 
 /** Joins address pieces, so `/api/` and `users/` give `/api/users`. */
 export function joinPath(...pieces: string[]): string {
   return `/${pieces.flatMap((piece) => piece.split("/")).filter(Boolean).join("/")}`;
+}
+
+/** An address that `forRoutes` or `exclude` names, for one method or for all. */
+interface Rule {
+  path: string;
+  matcher: RegExp;
+  verb: string | undefined;
 }
 
 interface Served {
@@ -488,16 +495,54 @@ function discoverExpress(context: ServerContext) {
   // Follow mounts down from each app, gathering the start of the address and what runs first.
   const served: Served[] = [];
   const mounted = new Set([...routers.values()].flatMap((router) => router.events.flatMap((event) => (event.type === "mount" ? [event.child] : []))));
-  const covers = (prefix: string, path: string) => prefix === "" || prefix === "/" || prefix === "*" || `${path}/`.startsWith(`${joinPath(prefix)}/`);
-  const visit = (router: RouterInfo, prefix: string, around: AroundRef[], trail: Set<string>, origin: string | null, app: Served["app"]) => {
+  const addresses = new Addresses();
+  const decided = new Map<string, AroundRef["only"] | null>();
+  /** Null when `app.use(path, ...)` never runs for a route, undefined when it always does. */
+  const partOf = (path: string, url: string): AroundRef["only"] | null => {
+    const key = `${path} ${url}`;
+    const known = decided.get(key);
+    if (known !== undefined || decided.has(key)) return known;
+    const [start, whole] = [path, url].map((item) => item.split("/").filter(Boolean)) as [string[], string[]];
+    const isFree = (segment: string | undefined) => segment !== undefined && /[:*?+(){}[\]]/.test(segment);
+    const at = start.findIndex((segment, index) => segment !== whole[index]);
+    let only: AroundRef["only"] | null;
+    if (at === -1) only = undefined;
+    else if (!isFree(start[at]) && !whole.slice(0, at + 1).some(isFree)) only = null;
+    else {
+      const cut = start.findIndex((segment) => /[*({]/.test(segment));
+      // Of a segment such as `ftp(?!/old)`, only how it starts is sure.
+      const head = cut === -1 ? "" : ((start[cut] as string).match(/^[^:*?+({]*/) as RegExpMatchArray)[0];
+      const rule = { matcher: startOfRoute((cut === -1 ? start : start.slice(0, cut)).join("/"), head), isSure: cut === -1 || (cut === start.length - 1 && head === "") };
+      const runs = runsFor(addresses, [rule], url);
+      only = runs === "never" ? null : runs === "always" ? undefined : { written: joinPath(path), runs: [{ matches: rule.matcher.source, ...(rule.isSure ? {} : { when: path }) }], except: [] };
+    }
+    decided.set(key, only);
+    return only;
+  };
+  /** What runs before a route. `path` is the whole start of the addresses it was registered for. */
+  type Pending = { entry: string; path: string };
+  const aroundFor = (pending: Pending[], url: string): AroundRef[] => {
+    const found = new Map<string, AroundRef>();
+    for (const { entry, path } of pending) {
+      const only = partOf(path, url);
+      const before = found.get(entry);
+      if (only === null || (before && !before.only)) continue;
+      // `app.use(["/a", "/b"], auth)` is one middleware for both.
+      if (only && before?.only) found.set(entry, { ...before, only: { ...only, written: `${before.only.written}, ${only.written}`, runs: [...before.only.runs, ...only.runs] } });
+      else found.set(entry, { entry, role: "middleware", ...(only ? { sometimes: true, only } : {}) });
+    }
+    return [...found.values()];
+  };
+  const visit = (router: RouterInfo, prefix: string, around: Pending[], trail: Set<string>, origin: string | null, app: Served["app"]) => {
     if (trail.has(router.key)) return;
     const next = new Set(trail).add(router.key);
     for (const event of router.events) {
       if (event.type === "use") continue;
-      const before = router.events.filter((item): item is RouterEvent & { type: "use" } => item.type === "use" && (item.parameter === undefined ? (item.file !== event.file || item.order < event.order) && covers(item.path, joinPath(event.path)) : event.type === "route" && event.path.split("/").some((segment) => segment.replace(/[?*+(].*$/, "") === `:${item.parameter}`)));
-      const all = [...around, ...before.map((item): AroundRef => ({ entry: item.entry, role: "middleware" }))];
+      const before = router.events.filter((item): item is RouterEvent & { type: "use" } => item.type === "use" && (item.parameter === undefined ? item.file !== event.file || item.order < event.order : event.type === "route" && event.path.split("/").some((segment) => segment.replace(/[?*+(].*$/, "") === `:${item.parameter}`)));
+      const all = [...around, ...before.map((item): Pending => ({ entry: item.entry, path: item.parameter === undefined && !/^\/?$/.test(item.path) ? joinPath(prefix, item.path) : prefix }))];
       if (event.type === "route") {
-        served.push({ method: event.method, url: joinPath(prefix, event.path), entry: event.entry, file: event.file, around: all, origin, app });
+        const url = joinPath(prefix, event.path);
+        served.push({ method: event.method, url, entry: event.entry, file: event.file, around: aroundFor(all, url), origin, app });
       } else {
         const child = routers.get(event.child);
         if (child) visit(child, joinPath(prefix, event.path), all, next, origin, app);
@@ -894,11 +939,11 @@ function discoverNest(context: ServerContext) {
   for (const { info, call } of consumers) {
     let current = unwrap(call.getExpressionIfKindOrThrow(SyntaxKind.PropertyAccessExpression).getExpression());
     let applied: Node[] = [];
-    const excluded: { matcher: RegExp; verb: string | undefined }[] = [];
+    const excluded: Rule[] = [];
     const ruleOf = (argument: Node) => {
       const path = constString(info, argument) ?? constString(info, property(argument, "path"));
       const verb = property(argument, "method")?.getText().split(".").pop();
-      return path === null ? null : { matcher: startMatcher(path), verb: verb === "ALL" ? undefined : verb };
+      return path === null ? null : { path, matcher: startMatcher(path), verb: verb === "ALL" ? undefined : verb };
     };
     while (Node.isCallExpression(current)) {
       const callee = current.getExpression();
@@ -911,8 +956,9 @@ function discoverNest(context: ServerContext) {
     const entry = context.addRegion(info, `middleware ${naming(applied)} (line ${call.getStartLineNumber()})`, applied, call.getStartLineNumber());
     const inApps = new Set(appsWithModule(classAround(info, call), info.path).map((app) => app.key));
     /** `/users/me` is one of the addresses of `/users/:id`, so a rule can count for a part of a route. */
-    const covers = (route: (typeof served)[number], rules: { matcher: RegExp; verb: string | undefined }[]) => {
-      const own = rules.filter((rule) => !rule.verb || rule.verb === route.method).map((rule) => ({ matcher: rule.matcher, isSure: true }));
+    const forMethod = (route: (typeof served)[number], rules: Rule[]) => rules.filter((rule) => !rule.verb || rule.verb === route.method);
+    const covers = (route: (typeof served)[number], rules: Rule[]) => {
+      const own = forMethod(route, rules).map((rule) => ({ matcher: rule.matcher, isSure: true }));
       return own.length === 0 ? "never" : runsFor(addresses, own, route.path);
     };
     const given = call.getArguments().map((argument) => {
@@ -922,10 +968,14 @@ function discoverNest(context: ServerContext) {
     for (const route of served) {
       if (!inApps.has(route.app.key)) continue;
       const isNamed = given.some(({ controller }) => controller && route.controller === controller);
-      const runs = isNamed ? "always" : covers(route, given.flatMap(({ controller, rule }) => (controller || !rule ? [] : [rule])));
+      const rules = given.flatMap(({ controller, rule }) => (controller || !rule ? [] : [rule]));
+      const runs = isNamed ? "always" : covers(route, rules);
       const left = covers(route, excluded);
       if (runs === "never" || left === "always") continue;
-      route.around = [{ entry, role: "middleware", ...(runs === "sometimes" || left === "sometimes" ? { sometimes: true } : {}) }, ...route.around];
+      const [own, except] = [isNamed ? [] : forMethod(route, rules), forMethod(route, excluded)];
+      const paths = (list: Rule[]) => list.map(({ path }) => joinPath(path)).join(", ");
+      const only: Coverage = { written: `${paths(own) || "its controller"}${except.length > 0 ? ` except ${paths(except)}` : ""}`, runs: isNamed ? [{ matches: "^" }] : own.map(({ matcher }) => ({ matches: matcher.source })), except: except.map(({ matcher }) => matcher.source) };
+      route.around = [{ entry, role: "middleware", ...(runs === "sometimes" || left === "sometimes" ? { sometimes: true, only } : {}) }, ...route.around];
     }
   }
   return { ...none, served: served as Served[], unnamed, limits };

@@ -59,6 +59,20 @@ export interface AroundRef {
   role: "middleware" | "layout" | "guard" | "dependency" | "interceptor" | "pipe";
   /** True when it only runs for some of the requests to this address. */
   sometimes?: boolean;
+  /** Which ones, when the code says it. */
+  only?: Coverage;
+}
+
+/** The part of the requests to a route that something runs for. */
+export interface Coverage {
+  /** As the code writes it, such as `/admin/:path*`. */
+  written: string;
+  /** Regular expressions for the addresses it runs for. `when` is a condition on something else, such as a cookie. */
+  runs: { matches: string; when?: string }[];
+  /** Regular expressions for the addresses left out. */
+  except: string[];
+  /** A condition that could not be read as addresses, such as a setting. */
+  when?: string;
 }
 
 export interface RouteHandler {

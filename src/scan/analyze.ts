@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { readText, type LocalPackage } from "./files.js";
 import { Node, Project, SyntaxKind, ts, type BindingElement, type ClassDeclaration, type ExportDeclaration, type Identifier, type ImportDeclaration, type SourceFile, type Symbol as MorphSymbol } from "ts-morph";
-import type { Edge, EdgeKind, EdgeState, ModelNode, RouteNode, ServiceNode, SymbolNode, UnknownNote, UnknownReason } from "../types.js";
+import type { Coverage, Edge, EdgeKind, EdgeState, ModelNode, RouteNode, ServiceNode, SymbolNode, UnknownNote, UnknownReason } from "../types.js";
 import { serviceFor, validationFor, packageRoot } from "./packages.js";
 import { Addresses } from "./addresses.js";
 import { type AddressRule, buildPagesRoutes, buildRoutes, classifyFile, compareSpecificity, HTTP_METHODS, middlewareMatcher, routeMatcher, runsFor, samplePath } from "./next.js";
@@ -1498,6 +1498,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
 
   /** `middleware.ts`, or `proxy.ts` since Next.js 16, runs before the pages and routes its `matcher` names. */
   function addNextMiddleware() {
+    const plainText = (node: Node | undefined) => (node ? node.getText().replace(/\s+/g, " ") : "");
     const nextRoutes = routes.filter((route) => route.framework.startsWith("next-"));
     const start = (context.appDir ?? context.pagesDir ?? "").startsWith("src/") ? "src/" : "";
     const path = ["proxy", "middleware"].flatMap((name) => ["ts", "js"].map((extension) => `${start}${name}.${extension}`)).find((file) => infos.has(file));
@@ -1512,6 +1513,8 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
     const isRead = !exported.includes("config") || (config !== undefined && Node.isObjectLiteralExpression(config) && (property === undefined || given !== undefined));
     // Null when it runs for every address.
     let rules: AddressRule[] | null = null;
+    const only: Coverage = { written: plainText(given ?? property), runs: [], except: [] };
+    const sources: string[] = [];
     let isSettled = isRead;
     if (given) {
       rules = [];
@@ -1523,7 +1526,12 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
         const matcher = source === null ? null : middlewareMatcher(source);
         if (source === null || !matcher) isSettled = false;
         // `has` and `missing` look at headers and cookies, which the address does not tell.
-        else rules.push({ matcher, isSure: condition?.getProperty("has") === undefined && condition?.getProperty("missing") === undefined });
+        else {
+          const when = ["has", "missing"].flatMap((name) => plainText(condition?.getProperty(name)) || []).join(", ");
+          rules.push({ matcher, isSure: when === "" });
+          only.runs.push({ matches: matcher.source, ...(when ? { when } : {}) });
+          sources.push(when ? `${source} (${when})` : source);
+        }
       }
     }
     if (!isSettled) {
@@ -1536,7 +1544,7 @@ export function analyzeProject(root: string, codeFiles: string[], models: ModelN
       const runs = rules ? runsFor(addresses, rules, route.url, urls) : "always";
       if (runs === "never") continue;
       const sometimes = !isSettled || runs === "sometimes";
-      for (const handler of route.handlers) handler.around = [{ entry, role: "middleware", ...(sometimes ? { sometimes } : {}) }, ...handler.around];
+      for (const handler of route.handlers) handler.around = [{ entry, role: "middleware", ...(sometimes ? { sometimes, only: isSettled ? { ...only, written: sources.join(", ") } : { ...only, runs: [], when: only.written } } : {}) }, ...handler.around];
     }
   }
 

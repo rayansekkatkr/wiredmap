@@ -237,6 +237,13 @@ export class Addresses {
     return isInside === null || isOutside === null ? null : "some";
   }
 
+  /** Whether two ways to choose among some texts choose the same. Null when it would take too long to tell. */
+  isSame(texts: Texts, a: { among: Texts[]; except: Texts[] }, b: { among: Texts[]; except: Texts[] }): boolean | null {
+    const [first, second] = [a, b].map(({ among, except }) => this.without(this.group("both", [texts, this.group("either", among)]), except)) as [Texts, Texts];
+    const answers = [this.isEmpty(this.without(first, [second])), this.isEmpty(this.without(second, [first]))];
+    return answers.includes(false) ? false : answers.includes(null) ? null : true;
+  }
+
   private isEmpty(texts: Texts): boolean | null {
     // Characters that no part of the pattern tells apart lead to the same place, so one of each kind is enough.
     const lists = new Set<bigint>();

@@ -1,5 +1,5 @@
 import {
-  type AroundRef, type Edge, type EdgeKind, type EdgeState, type Evidence, type Facts, type FileKind, type FileNode, type Flow, type FlowLink, type FlowStep, type Framework,
+  type AroundRef, type Coverage, type Edge, type EdgeKind, type EdgeState, type Evidence, type Facts, type FileKind, type FileNode, type Flow, type FlowLink, type FlowStep, type Framework,
   type Graph, type Layer, type ModelNode, type ModuleNode, type Reach, type RouteHandler, type RouteNode, SCHEMA_VERSION, type ServiceCategory, type ServiceNode, type SymbolNode,
   type UnknownNote, type UnknownReason,
 } from "./types.js";
@@ -69,6 +69,7 @@ const shape = <Type>(fields: { [Key in keyof Required<Type>]: Check }): Check =>
 const layer = oneOf<Layer>({ interface: true, api: true, logic: true, data: true, external: true, tooling: true, unclassified: true });
 const state = oneOf<EdgeState>({ proven: true, unknown: true });
 const framework = oneOf<Framework>({ "next-app-router": true, "next-pages-router": true, express: true, nestjs: true, fastapi: true });
+const coverage = shape<Coverage>({ written: text, runs: listOf(shape<Coverage["runs"][number]>({ matches: text, when: optional(text) })), except: listOf(text), when: optional(text) });
 const role = oneOf<AroundRef["role"]>({ middleware: true, layout: true, guard: true, dependency: true, interceptor: true, pipe: true });
 const edgeKind = oneOf<EdgeKind>({
   calls: true, renders: true, references: true, instantiates: true, "dynamic-import": true, "side-effect-import": true, reexports: true, "wrapped-by": true,
@@ -99,7 +100,7 @@ const packedGraph = shape<PackedGraph>({
   routes: listOf(shape<RouteNode>({
     id: text, app: text, url: text, framework, kind: oneOf<RouteNode["kind"]>({ page: true, api: true, metadata: true }), file: text,
     methods: listOf(text), groups: listOf(text), layouts: listOf(text), entrySymbols: listOf(text), prefixUnknown: optional(flag),
-    handlers: listOf(shape<RouteHandler>({ method: optional(text), entries: listOf(text), file: text, around: listOf(shape<AroundRef>({ entry: text, role, sometimes: optional(flag) })) })),
+    handlers: listOf(shape<RouteHandler>({ method: optional(text), entries: listOf(text), file: text, around: listOf(shape<AroundRef>({ entry: text, role, sometimes: optional(flag), only: optional(coverage) })) })),
   })),
   models: listOf(shape<ModelNode>({ id: text, name: text, app: text, table: text, fieldCount: count, file: text, line: count })),
   services: listOf(shape<ServiceNode>({
