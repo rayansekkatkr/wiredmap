@@ -92,7 +92,7 @@ code, .code { font-family: var(--font-code); font-size: 0.82em; overflow-wrap: a
   gap: 4px 16px;
   padding-block: 12px;
 }
-.head h1 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.01em; }
+.head :is(h1, h2) { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.01em; }
 .head p { margin: 0; color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
 
 .rail { grid-area: rail; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }

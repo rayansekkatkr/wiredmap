@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # The sitemap gives the date of the last commit of each page.
       - uses: actions/setup-node@v4
         with:
           node-version: 22
