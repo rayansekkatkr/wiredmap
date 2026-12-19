@@ -1,6 +1,6 @@
 {
   "name": "@rayansekkat/wiredmap",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "See what a pull request changes in your app: routes, protections, tables and services, with the file and line for each. Also maps the whole app. For Next.js, Express, NestJS and FastAPI.",
   "license": "MIT",
   "author": "Rayan Sekkat",
