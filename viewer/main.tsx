@@ -1103,6 +1103,9 @@ function FlowButton({ flow, current, onOpen }: { flow: Flow; current: boolean; o
   );
 }
 
+/** The live demo puts a title of its own above the map. */
+const Title = document.querySelector("h1") ? "h2" : "h1";
+
 function App() {
   const [view, setView] = useState<View>({ type: "map" });
   const [selection, setSelection] = useState<Selection>(null);
@@ -1151,7 +1154,7 @@ function App() {
   return (
     <div className="app">
       <header className="head">
-        <h1>{graph.project.name}</h1>
+        <Title>{graph.project.name}</Title>
         <p>
           {plural(graph.stats.filesAnalysed, "file")}, {plural(graph.stats.edgesProven, "proven link")}, {graph.stats.unknowns} unknown
           {commit ? `, commit ${commit}` : ""}

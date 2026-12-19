@@ -1,0 +1,15 @@
+<style>
+.about { padding: 10px 16px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; border-bottom: 1px solid var(--rule); background: var(--panel); }
+.about h1 { margin: 0; font-size: 18px; font-weight: 600; }
+.about p { margin: 0; flex: 1 1 480px; font-size: 14px; color: var(--muted); }
+/* On a wide screen the map fills what is left of the window. On a smaller one the page scrolls, as it does without this. */
+@media (min-width: 1181px) {
+  body { display: flex; flex-direction: column; }
+  #root { flex: 1; min-height: 0; }
+}
+</style>
+<section class="about" aria-labelledby="about">
+<h1 id="about">Live map of a Next.js app</h1>
+<p>Wiredmap drew this map from the code of portfolio2, a real site with 66 files. Pick a request to follow it to the tables and services it reaches, with the line of code that proves each link.</p>
+<a href="../">What Wiredmap does</a>
+</section>

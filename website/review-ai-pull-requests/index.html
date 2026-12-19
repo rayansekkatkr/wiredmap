@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What to check in a pull request written by an AI agent</title>
+<meta name="description" content="Five questions to settle before you merge code from an AI agent: guards, rules inside handlers, new routes, new services, and what nobody asked for. Each one checked on a real report.">
+<link rel="canonical" href="https://rayansekkatkr.github.io/wiredmap/review-ai-pull-requests/">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Wiredmap">
+<meta property="og:title" content="What to check in a pull request written by an AI agent">
+<meta property="og:description" content="Five questions to settle before you merge, each one checked on a real report.">
+<meta property="og:url" content="https://rayansekkatkr.github.io/wiredmap/review-ai-pull-requests/">
+<meta property="og:image" content="https://rayansekkatkr.github.io/wiredmap/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A request drawn as a wire that no longer goes through requireAdmin">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="preload" href="../fonts/barlow-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top">
+  <a class="name" href="../">wiredmap</a>
+  <nav aria-label="Main">
+    <a href="../#install">Install</a>
+    <a href="./" aria-current="page">Guide</a>
+    <a href="../demo/">Live map</a>
+    <a href="https://github.com/rayansekkatkr/wiredmap">GitHub</a>
+  </nav>
+</header>
+
+<main id="main" class="guide">
+  <section class="hero">
+    <div>
+      <h1>What to check in a pull request written by an AI agent</h1>
+      <p>An agent can do what you asked, and also change something you did not ask for. You did not watch it work, and its summary says what it meant to do. Settle these five questions before you merge:</p>
+      <ol>
+        <li><a href="#guards">Does every route keep its guard?</a></li>
+        <li><a href="#rules">Did a rule change inside a handler?</a></li>
+        <li><a href="#routes">Who can call the new routes, and what do they reach?</a></li>
+        <li><a href="#services">Is there a new outside service?</a></li>
+        <li><a href="#request">Does the change match the request?</a></li>
+      </ol>
+    </div>
+  </section>
+
+  <section>
+    <h2>The pull request used here</h2>
+    <p><a href="https://github.com/rayansekkatkr/wiredmap-action/pull/2">Add refunds to the example shop</a> changes three files of a small Express app: 15 lines added, 4 removed. It was made as an example and does not come from a live product. The report below is what Wiredmap 0.5.1 prints for it, and you can run it yourself:</p>
+    <pre tabindex="0"><code>git clone https://github.com/rayansekkatkr/wiredmap-action
+cd wiredmap-action
+git fetch origin pull/2/head:pr-2
+npx @rayansekkat/wiredmap diff 4c2361c pr-2 --path example</code></pre>
+    <pre tabindex="0"><code>Compared 4c2361c with pr-2 (a02c7b7), in example: 3 requests before, 4 after, 3 file(s) changed.
+
+Protections and middleware to check
+  ! requireAdmin (middleware) is no longer found around 2 requests: DELETE /orders/:id, PUT /orders/:id
+      it was at src/orders.js:7, 8
+
+Requests added
+  + POST /refunds  src/refunds.js:7
+      MongoDB (Mongoose), Stripe, writes Order; behind requireUser
+
+Services
+  + Stripe
+
+Requests to read: their own code changed, and a condition written there is not compared
+  ~ GET /orders  src/orders.js:5
+
+Only what the scan can read is compared. Something no longer found is not proof that it was removed.</code></pre>
+  </section>
+
+  <section id="guards">
+    <h2>1. Does every route keep its guard?</h2>
+    <p>Start here, because a missing guard breaks nothing you would notice. The page loads, the button works, and it works for everyone.</p>
+    <p>The report names <code>requireAdmin</code>, and the two lines where it was. Here is the second one, before and after:</p>
+    <pre tabindex="0"><code>- orders.delete("/:id", requireAdmin, async (req, res) =&gt; res.json(await Order.findByIdAndDelete(req.params.id)));
++ orders.delete("/:id", async (req, res) =&gt; res.json(await Order.findByIdAndDelete(req.params.id)));</code></pre>
+    <p><code>requireUser</code> still runs on the whole app, so the route is not open to the world. But any signed-in user can now delete any order, and change it through <code>PUT</code>.</p>
+    <p><strong>Ask:</strong> did the guard move somewhere else? If nobody can point to its new place, it has to come back.</p>
+  </section>
+
+  <section id="rules">
+    <h2>2. Did a rule change inside a handler?</h2>
+    <p>Some rules are not guards. They are a condition in a query, such as “only the orders of this user”. Wiredmap does not compare these conditions. It lists the handlers whose own code changed, so that you know which ones to open. Here it lists <code>GET /orders</code>:</p>
+    <pre tabindex="0"><code>- orders.get("/", async (req, res) =&gt; res.json(await Order.find({ user: req.session.user.id })));
++ orders.get("/", async (req, res) =&gt; res.json(await Order.find()));</code></pre>
+    <p>The filter is gone. Every signed-in user now receives the orders of all the others.</p>
+    <p><strong>Ask:</strong> in each handler listed, is the test on the owner still there? Look at the <code>where</code>, the <code>find</code> and the early <code>return</code>.</p>
+  </section>
+
+  <section id="routes">
+    <h2>3. Who can call the new routes, and what do they reach?</h2>
+    <p>The report says that <code>POST /refunds</code> reaches Stripe, writes the <code>Order</code> table, and runs behind <code>requireUser</code> only. A route that moves money and asks for nothing more than a session deserves a full read:</p>
+    <pre tabindex="0"><code>refunds.post("/", async (req, res) =&gt; {
+  await stripe.refunds.create({ charge: req.body.charge });
+  res.json(await Order.findByIdAndUpdate(req.body.order, { paid: false }));
+});</code></pre>
+    <p>The charge and the order both come from the body of the request. Nothing checks that they belong together, or to the person asking.</p>
+    <p><strong>Ask:</strong> which values does the caller choose, and what stops them from choosing someone else’s?</p>
+  </section>
+
+  <section id="services">
+    <h2>4. Is there a new outside service?</h2>
+    <p>Stripe is new in this app. A new service means a key to store, data that leaves, and sometimes a bill. Here the code reads <code>STRIPE_KEY</code>, which has to exist wherever the app runs.</p>
+    <p><strong>Ask:</strong> did you want this service, and is its key a test one everywhere but in production?</p>
+  </section>
+
+  <section id="request">
+    <h2>5. Does the change match the request?</h2>
+    <p>Put the title next to the report. “Add refunds” explains the new route and Stripe. It does not explain why <code>requireAdmin</code> is gone from two routes, or why <code>GET /orders</code> lost its filter. What the request does not explain goes back to the agent, with the file and the line:</p>
+    <blockquote>
+      <p>Put <code>requireAdmin</code> back on <code>PUT</code> and <code>DELETE /orders/:id</code>, and the user filter back on <code>GET /orders</code> (<code>src/orders.js</code>). In <code>src/refunds.js</code>, check that this user may refund this order, and that the charge belongs to it, before calling Stripe. Add a test for each refusal.</p>
+    </blockquote>
+    <p>Ask for those tests by name: none of the three files in this pull request is one.</p>
+  </section>
+
+  <section>
+    <h2>What the report cannot tell you</h2>
+    <ul>
+      <li>“No longer found” is not “removed”. A guard can be set up in a way the scan does not read, so open the line before you conclude.</li>
+      <li>A guard can keep its name and lose its effect. When its code changed, read it.</li>
+      <li>“No difference found” is not an approval. It covers routes, protections, tables and services, and not whether the code is right.</li>
+    </ul>
+    <p>The <a href="https://github.com/rayansekkatkr/wiredmap#current-limits">full list of limits</a> is public.</p>
+  </section>
+
+  <section>
+    <h2>Run it on your own pull request</h2>
+    <p>From your branch, in a Next.js, Express, NestJS or FastAPI project, with Node.js 20 or later:</p>
+    <pre tabindex="0"><code>npx @rayansekkat/wiredmap diff main</code></pre>
+    <p>It is free, uses no AI, and never runs your code. To get the report as a comment on every pull request, <a href="../#install">add the GitHub Action</a>.</p>
+  </section>
+</main>
+
+<footer>
+  <p>Wiredmap is made by <a href="https://github.com/rayansekkatkr">Rayan Sekkat</a> and released under the MIT license.</p>
+  <ul>
+    <li><a href="../">Home</a></li>
+    <li><a href="https://github.com/rayansekkatkr/wiredmap">Source code</a></li>
+    <li><a href="https://github.com/marketplace/actions/wiredmap">GitHub Marketplace</a></li>
+    <li><a href="https://www.npmjs.com/package/@rayansekkat/wiredmap">npm</a></li>
+    <li><a href="https://github.com/rayansekkatkr/wiredmap/issues">Report a problem</a></li>
+  </ul>
+</footer>
+</body>
+</html>

@@ -3,7 +3,7 @@
 <a href="https://rayansekkatkr.github.io/wiredmap/">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/banner-dark.png">
-    <img src="https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/banner-light.png" alt="wiredmap: see how your AI-built app is actually wired. Every solid wire points to a line of code." width="100%">
+    <img src="https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/banner-light.png" alt="wiredmap: see what a pull request changes in your app. And a map of the whole app, with a line of code behind every solid wire." width="100%">
   </picture>
 </a>
 
@@ -16,29 +16,41 @@
 
 **[Website](https://rayansekkatkr.github.io/wiredmap/)** ·
 **[Live map](https://rayansekkatkr.github.io/wiredmap/demo/)** ·
+**[Review guide](https://rayansekkatkr.github.io/wiredmap/review-ai-pull-requests/)** ·
 [Quick start](#quick-start) ·
 [What you get](#what-you-get) ·
-[Compare versions](#compare-two-versions) ·
 [Frameworks](#supported-frameworks) ·
 [Accuracy](#accuracy) ·
 [Limits](#current-limits)
 
 </div>
 
-wiredmap scans a **Next.js**, **Express**, **NestJS** or **FastAPI** project and turns it into an interactive map: what the app is made of, what happens on each route, and what each file does in plain language. Every solid wire points to the file and line that proves it. When the scan cannot prove a link, the map says so.
+**See what a pull request changes in your app.** A diff shows which lines changed. wiredmap tells you what that means: which routes appear or go, which guard no longer runs around them, and which tables and services they now reach. Each point comes with its file and line.
 
-[![Following a request on the map, from the route to the email service](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/demo.gif)](https://rayansekkatkr.github.io/wiredmap/demo/)
+It can also draw a map of the whole app, where every solid wire points to the line of code that proves it. When the scan cannot prove a link, the map says so.
+
+It reads **Next.js**, **Express**, **NestJS** and **FastAPI** projects. The analysis uses no AI and never runs your code.
 
 ## Quick start
 
-You need Node.js 20 or later, even to scan a Python project. No AI, no API key, and no need to install the project's dependencies.
+You need Node.js 20 or later, even for a Python project. There is nothing to configure, and the project's own dependencies do not need to be installed.
+
+See what your branch changes, compared with `main`:
 
 ```bash
 cd /path/to/your-project
+npx @rayansekkat/wiredmap diff main
+```
+
+To get the same report on every pull request, add the [GitHub Action](#on-each-pull-request).
+
+Map the whole app, then open `.wiredmap/map.html` in a browser:
+
+```bash
 npx @rayansekkat/wiredmap map .
 ```
 
-Then open `.wiredmap/map.html` in a browser.
+[![Following a request on the map, from the route to the email service](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/demo.gif)](https://rayansekkatkr.github.io/wiredmap/demo/)
 
 > [!TIP]
 > Add `.wiredmap` to your project's `.gitignore`, or pass `--out` to write somewhere else.
@@ -56,8 +68,10 @@ No API key is involved: wiredmap never calls a model itself. Your agent does tha
 
 ## Why
 
-With a coding agent, you can ship a working app with 150 files without knowing how they fit together:
+With a coding agent, you can merge a pull request, or ship a working app with 150 files, without knowing what is in it:
 
+- Is every route still behind the same guard?
+- What does the new route reach?
 - Where does the payment logic live?
 - What happens when someone submits this form?
 - Is this table still used?
@@ -74,33 +88,6 @@ wiredmap keeps facts and explanations apart.
 | **Map** | Shows both in a single local HTML file. | It never upgrades a possible link to a proven one. |
 
 ## What you get
-
-### Application map
-
-The first view shows the whole app in a few blocks: screens, API routes, app logic, database, outside services, and scripts. Open a block to see its groups, then open a group to see its files. Each view stays small: it caps the number of blocks, shows neighbours as whole groups, and states how many weaker connections were left out.
-
-### Follow a request
-
-Pick a page or API route to see the path the code takes, down to the tables and services it reaches. Each wire carries the line number that proves it. The map shows every way the code can go, as it is written: one side of an `if` may not run, and calls made together have no order.
-
-![A traced API route, with evidence for each link](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/request-flow.png)
-
-In this example, the scan proves that `POST /api/contact` validates its input with zod, builds two versions of an email, and sends it through Resend. It also finds no known database library on this path, with nothing left unknown, and that nothing in the repository calls the route.
-
-### Plain-language explanations
-
-Each file, group and request can carry a short explanation written by your coding agent, for someone who cannot read code. When a file changes, its old explanation is dropped instead of quietly becoming wrong, and so is the text of every group and request that goes through it, including the guards, middleware and layouts around a request.
-
-### Worth checking
-
-The scan lists what deserves a second look:
-
-- Tables that no page or API route reaches
-- API routes with no proven caller
-- Pages with no proven link pointing to them
-- Files that nothing refers to
-
-These are leads, not verdicts. An outside client or a link built at runtime is invisible to the scan, so "no proven caller" never means "unused".
 
 ### Compare two versions
 
@@ -132,6 +119,8 @@ Requests to read: their own code changed, and a condition written there is not c
 
 Moving code to another place or file, and renaming a file or a route parameter, are not reported as changes. The result also goes to `.wiredmap/diff.json`, for a script or a CI job. Your files, your index and your branches are left as they are: both versions are copied to a temporary folder, which is deleted at the end.
 
+[What to check in a pull request written by an AI agent](https://rayansekkatkr.github.io/wiredmap/review-ai-pull-requests/) goes through this report, line by line.
+
 #### On each pull request
 
 The [Wiredmap action](https://github.com/rayansekkatkr/wiredmap-action) writes this comparison on pull requests, and keeps it up to date:
@@ -153,6 +142,33 @@ It reads the code of the pull request without running it, and needs no account o
 
 > [!IMPORTANT]
 > "No longer found" is not "removed". A protection can be set up in a way the scan does not read, and the diff says so when part of the code could not be read. Treat each line as a place to look, with the file and line to start from.
+
+### Application map
+
+The first view shows the whole app in a few blocks: screens, API routes, app logic, database, outside services, and scripts. Open a block to see its groups, then open a group to see its files. Each view stays small: it caps the number of blocks, shows neighbours as whole groups, and states how many weaker connections were left out.
+
+### Follow a request
+
+Pick a page or API route to see the path the code takes, down to the tables and services it reaches. Each wire carries the line number that proves it. The map shows every way the code can go, as it is written: one side of an `if` may not run, and calls made together have no order.
+
+![A traced API route, with evidence for each link](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/request-flow.png)
+
+In this example, the scan proves that `POST /api/contact` validates its input with zod, builds two versions of an email, and sends it through Resend. It also finds no known database library on this path, with nothing left unknown, and that nothing in the repository calls the route.
+
+### Plain-language explanations
+
+Each file, group and request can carry a short explanation written by your coding agent, for someone who cannot read code. When a file changes, its old explanation is dropped instead of quietly becoming wrong, and so is the text of every group and request that goes through it, including the guards, middleware and layouts around a request.
+
+### Worth checking
+
+The scan lists what deserves a second look:
+
+- Tables that no page or API route reaches
+- API routes with no proven caller
+- Pages with no proven link pointing to them
+- Files that nothing refers to
+
+These are leads, not verdicts. An outside client or a link built at runtime is invisible to the scan, so "no proven caller" never means "unused".
 
 ## Supported frameworks
 
