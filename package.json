@@ -13,6 +13,9 @@
     "url": "https://github.com/rayansekkatkr/wiredmap/issues"
   },
   "keywords": [
+    "pull-request",
+    "code-review",
+    "github-actions",
     "nextjs",
     "express",
     "nestjs",

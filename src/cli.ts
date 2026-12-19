@@ -16,7 +16,8 @@ import { takeSnapshot } from "./snapshot.js";
 import type { Explanations, Graph } from "./types.js";
 import { chooseVersions, Copies, type Copy, type Version, VersionError } from "./versions.js";
 
-const USAGE = `wiredmap ${TOOL_VERSION}: an evidence-backed architecture map for Next.js, Express, NestJS and FastAPI projects.
+const USAGE = `wiredmap ${TOOL_VERSION}: see what a pull request changes in your app, and map the whole app.
+For Next.js, Express, NestJS and FastAPI.
 
 Usage:
   wiredmap scan [path] [--out dir] [--language en]   Analyse a project. Writes graph.json and explain-todo.json.

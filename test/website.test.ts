@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -60,5 +61,6 @@ describe("what Wiredmap says it is", () => {
     expect(JSON.parse(read("package.json")).description).toMatch(new RegExp(`^${sentence}`));
     for (const file of ["README.md", "docs/npm/README.md"]) expect(read(file)).toContain(`\n**${sentence}.**`);
     expect(home.toLowerCase()).toContain(`<title>wiredmap: ${sentence.toLowerCase()}</title>`);
+    expect(execFileSync(process.execPath, [join(root, "dist/cli.js"), "--help"], { encoding: "utf8" }).split("\n")[0]).toContain(`: ${sentence.toLowerCase()}`);
   });
 });
