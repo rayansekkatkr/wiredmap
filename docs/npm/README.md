@@ -1,34 +1,54 @@
-[![wiredmap: see how your AI-built app is actually wired](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/banner-light.png)](https://rayansekkatkr.github.io/wiredmap/)
+[![wiredmap: see what a pull request changes in your app](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/banner-light.png)](https://rayansekkatkr.github.io/wiredmap/)
 
 # wiredmap
 
 [![version](https://img.shields.io/npm/v/@rayansekkat/wiredmap?color=0d7671&label=npm)](https://www.npmjs.com/package/@rayansekkat/wiredmap) [![CI](https://github.com/rayansekkatkr/wiredmap/actions/workflows/ci.yml/badge.svg)](https://github.com/rayansekkatkr/wiredmap/actions/workflows/ci.yml) [![License](https://img.shields.io/npm/l/@rayansekkat/wiredmap?color=0d7671)](https://github.com/rayansekkatkr/wiredmap/blob/main/LICENSE)
 
-Turns a **Next.js**, **Express**, **NestJS** or **FastAPI** project into an interactive map: what the app is made of, and what happens on each route, down to the tables and services it reaches. Every solid wire points to the file and line that proves it. When the scan cannot prove a link, the map says so.
+**See what a pull request changes in your app.** A diff shows which lines changed. wiredmap tells you what that means: which routes appear or go, which guard no longer runs around them, and which tables and services they now reach. Each point comes with its file and line.
 
-**[Open the live map](https://rayansekkatkr.github.io/wiredmap/demo/)**, with nothing to install.
-
-[![Following a request on the map](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/demo.gif)](https://rayansekkatkr.github.io/wiredmap/demo/)
+It can also draw a map of the whole app, where every solid wire points to the line of code that proves it. For **Next.js**, **Express**, **NestJS** and **FastAPI**.
 
 ## Use it
 
 You need Node.js 20 or later, even for a Python project. There is nothing to configure, and the project's own dependencies do not need to be installed.
 
+See what your branch changes, compared with `main`:
+
 ```bash
 cd /path/to/your-project
+npx @rayansekkat/wiredmap diff main
+```
+
+```
+Protections and middleware to check
+  ! requireAdmin (middleware) is no longer found around 2 requests: DELETE /orders/:id, PUT /orders/:id
+      it was at src/orders.js:7, 8
+
+Requests added
+  + POST /refunds  src/refunds.js:7
+      MongoDB (Mongoose), Stripe, writes Order; behind requireUser
+```
+
+[What to check in a pull request written by an AI agent](https://rayansekkatkr.github.io/wiredmap/review-ai-pull-requests/) goes through this report line by line. To get one on every pull request, add the [GitHub Action](https://github.com/marketplace/actions/wiredmap).
+
+Map the whole app, then open `.wiredmap/map.html` in a browser:
+
+```bash
 npx @rayansekkat/wiredmap map .
 ```
 
-Open `.wiredmap/map.html` in a browser, and add `.wiredmap` to your `.gitignore`.
+[![Following a request on the map](https://raw.githubusercontent.com/rayansekkatkr/wiredmap/main/docs/images/demo.gif)](https://rayansekkatkr.github.io/wiredmap/demo/)
+
+**[Open a live map](https://rayansekkatkr.github.io/wiredmap/demo/)**, with nothing to install. Add `.wiredmap` to your `.gitignore`.
 
 The other commands work the same way, with `npx @rayansekkat/` in front, or on their own after `npm install -g @rayansekkat/wiredmap`.
 
 | Command | What it does |
 |---|---|
+| `wiredmap diff [from] [to]` | Compares two versions: requests, protections, tables and services. Without a version, your last commit with your files as they are. `--markdown` also writes a report for a pull request |
 | `wiredmap map [path]` | Scans the project and builds the map |
 | `wiredmap scan [path]` | Writes `graph.json`, and lists what has no explanation yet |
 | `wiredmap render [path]` | Builds `map.html` from the scan and the explanations |
-| `wiredmap diff [from] [to]` | Compares two versions: requests, protections, tables and services. Without a version, your last commit with your files as they are. `--markdown` also writes a report for a pull request |
 
 `--out <dir>` changes the output folder. `--language <code>` sets the language of new explanations.
 

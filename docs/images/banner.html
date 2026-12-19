@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- The source of banner-light.png and banner-dark.png: this page at 1280 by 340 and twice the density, in each colour scheme, without a background. -->
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Barlow; font-weight: 400; src: url(../../node_modules/@fontsource/barlow/files/barlow-latin-400-normal.woff2); }
+@font-face { font-family: Barlow; font-weight: 600; src: url(../../node_modules/@fontsource/barlow/files/barlow-latin-600-normal.woff2); }
+@font-face { font-family: "JetBrains Mono"; src: url(../../node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2); }
+:root { --paper: #e9eeeb; --panel: #f7f9f7; --ink: #14232b; --muted: #52626a; --rule: #c6d1cd; --grid: #c6d1cd; --api: #b52f75; --logic: #0d7671; --data: #3a7419; --service: #975700; }
+@media (prefers-color-scheme: dark) { :root { --paper: #0e191e; --panel: #15232a; --ink: #e4edea; --muted: #9db0b3; --rule: #2c3f46; --grid: #2c3f46; --api: #f283bc; --logic: #4fc9c2; --data: #90cc5e; --service: #e7ab4e; } }
+body { margin: 0; }
+svg { display: block; font: 400 13px Barlow; fill: var(--muted); }
+.box rect { fill: var(--panel); stroke: currentColor; stroke-width: 1.8; }
+.box .name { font: 600 16px Barlow; fill: var(--ink); }
+.code { font: 400 14.5px "JetBrains Mono"; fill: var(--ink); }
+.wire { fill: none; stroke: currentColor; stroke-width: 2; }
+.api { color: var(--api); } .logic { color: var(--logic); } .data { color: var(--data); } .service { color: var(--service); }
+</style>
+<svg width="1280" height="340" viewBox="0 0 1280 340">
+  <defs>
+    <pattern id="grid" x="12" y="12" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="var(--grid)"/></pattern>
+    <marker id="api" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10z" fill="var(--api)"/></marker>
+    <marker id="logic" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10z" fill="var(--logic)"/></marker>
+  </defs>
+  <rect x="1" y="1" width="1278" height="338" rx="10" fill="var(--paper)" stroke="var(--rule)" stroke-width="1.5"/>
+  <rect x="580" y="4" width="690" height="332" fill="url(#grid)"/>
+
+  <text x="58" y="84" style="font: 600 30px Barlow; fill: var(--ink)">wiredmap</text>
+  <text style="font: 600 44px Barlow; fill: var(--ink); letter-spacing: -0.01em"><tspan x="58" y="154">See what a pull request</tspan><tspan x="58" y="202">changes in your app</tspan></text>
+  <text style="font-size: 20px"><tspan x="58" y="250">And a map of the whole app, with a line</tspan><tspan x="58" y="276">of code behind every solid wire.</tspan></text>
+
+  <path class="wire api" marker-end="url(#api)" d="M776 91H826"/>
+  <path class="wire api" marker-end="url(#api)" d="M776 249H826"/>
+  <path class="wire logic" marker-end="url(#logic)" d="M960 78H1076"/>
+  <path class="wire logic" marker-end="url(#logic)" d="M960 228C1042 228 994 104 1076 104"/>
+  <path class="wire logic" marker-end="url(#logic)" d="M960 262H1076"/>
+
+  <g class="box api"><rect x="590" y="64" width="186" height="54" rx="3"/><text class="code" x="604" y="96">DELETE /orders/:id</text></g>
+  <g class="box api"><rect x="590" y="222" width="186" height="54" rx="3"/><text class="code" x="604" y="254">POST /refunds</text></g>
+  <g class="box logic"><rect x="828" y="54" width="132" height="232" rx="3"/><text class="name" x="842" y="166">requireUser</text><text x="842" y="185">guards.js</text></g>
+  <g class="box service"><rect x="1064" y="143" width="164" height="54" rx="3" stroke-dasharray="6 5"/><text class="name" x="1078" y="166">requireAdmin</text><text x="1078" y="185">no longer on the way</text></g>
+  <g class="box data"><rect x="1078" y="64" width="150" height="54" rx="3"/><text class="name" x="1092" y="87">Order</text><text x="1092" y="106">table</text></g>
+  <g class="box service"><rect x="1078" y="222" width="150" height="54" rx="3"/><text class="name" x="1092" y="245">Stripe</text><text x="1092" y="264">outside service</text></g>
+  <g class="box logic" text-anchor="middle"><rect x="999" y="67" width="38" height="22" rx="2.5"/><text class="code" x="1018" y="82.5" style="font-size: 12px">L7</text><rect x="999" y="251" width="38" height="22" rx="2.5"/><text class="code" x="1018" y="266.5" style="font-size: 12px">L8</text></g>
+</svg>
