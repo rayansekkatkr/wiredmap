@@ -85,7 +85,7 @@ Only what the scan can read is compared. Something no longer found is not proof 
 
   <section id="rules">
     <h2>2. Did a rule change inside a handler?</h2>
-    <p>Some rules are not guards. They are a condition in a query, such as “only the orders of this user”. No tool that compares guards will see one go, and Wiredmap does not either. It lists the handlers whose own code changed, so that you know which ones to open. Here it lists <code>GET /orders</code>:</p>
+    <p>Some rules are not guards. They are a condition in a query, such as “only the orders of this user”. Wiredmap does not compare these conditions. It lists the handlers whose own code changed, so that you know which ones to open. Here it lists <code>GET /orders</code>:</p>
     <pre tabindex="0"><code>- orders.get("/", async (req, res) =&gt; res.json(await Order.find({ user: req.session.user.id })));
 + orders.get("/", async (req, res) =&gt; res.json(await Order.find()));</code></pre>
     <p>The filter is gone. Every signed-in user now receives the orders of all the others.</p>
